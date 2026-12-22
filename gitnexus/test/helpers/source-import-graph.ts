@@ -1,0 +1,149 @@
+/**
+ * File-level import graph of `gitnexus/src`, read straight from source.
+ *
+ * The indexed graph behind `readInitializationImports` needs a prior
+ * `analyze` run, so it cannot gate CI. This scans the sources with the same
+ * parse-only Babel helper the other boundary tests use, and classifies each
+ * edge the way `edge-reasons.ts` does: `type-only` edges are erased at
+ * compile time and `deferred` ones (`import()`) run after module
+ * initialization, so only `static` edges can force initialization order.
+ */
+import { readdirSync, readFileSync } from 'node:fs';
+import path from 'node:path';
+import * as t from '@babel/types';
+import {
+  collectDescendants,
+  parseTypeScript,
+  staticStringValue,
+} from './parse-typescript-source.js';
+
+export type ImportKind = 'static' | 'deferred' | 'type-only';
+
+export interface SourceImport {
+  /** Importing file, relative to the scanned root, posix separators. */
+  source: string;
+  /** Imported file, same form. */
+  target: string;
+  kind: ImportKind;
+}
+
+interface RawImport {
+  specifier: string;
+  kind: ImportKind;
+}
+
+const SOURCE_FILE = /\.tsx?$/;
+const DECLARATION_FILE = /\.d\.ts$/;
+const JS_EXTENSION = /\.(m|c)?jsx?$/;
+
+function listSourceFiles(root: string, dir = root): string[] {
+  const files: string[] = [];
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      if (entry.name !== 'node_modules') files.push(...listSourceFiles(root, full));
+    } else if (SOURCE_FILE.test(entry.name) && !DECLARATION_FILE.test(entry.name)) {
+      files.push(path.relative(root, full).split(path.sep).join('/'));
+    }
+  }
+  return files.sort();
+}
+
+/** `import type {…}`, or a braced list whose every specifier is `type`. */
+function isTypeOnly(
+  declarationKind: string | null | undefined,
+  specifiers: readonly t.Node[],
+  isTypeSpecifier: (specifier: t.Node) => boolean,
+): boolean {
+  if (declarationKind === 'type') return true;
+  return specifiers.length > 0 && specifiers.every(isTypeSpecifier);
+}
+
+function rawImportOf(node: t.Node): RawImport | undefined {
+  if (t.isImportDeclaration(node)) {
+    const typeOnly = isTypeOnly(
+      node.importKind,
+      node.specifiers,
+      (s) => t.isImportSpecifier(s) && s.importKind === 'type',
+    );
+    return { specifier: node.source.value, kind: typeOnly ? 'type-only' : 'static' };
+  }
+  if ((t.isExportNamedDeclaration(node) || t.isExportAllDeclaration(node)) && node.source) {
+    const specifiers = t.isExportNamedDeclaration(node) ? node.specifiers : [];
+    const typeOnly = isTypeOnly(
+      node.exportKind,
+      specifiers,
+      (s) => t.isExportSpecifier(s) && s.exportKind === 'type',
+    );
+    return { specifier: node.source.value, kind: typeOnly ? 'type-only' : 'static' };
+  }
+  if (t.isTSImportEqualsDeclaration(node) && t.isTSExternalModuleReference(node.moduleReference)) {
+    return { specifier: node.moduleReference.expression.value, kind: 'static' };
+  }
+  if (t.isTSImportType(node)) return { specifier: node.source.value, kind: 'type-only' };
+  if (t.isImportExpression(node)) {
+    const specifier = staticStringValue(node.source);
+    if (specifier !== undefined) return { specifier, kind: 'deferred' };
+  }
+  return undefined;
+}
+
+function resolveRelative(
+  from: string,
+  specifier: string,
+  known: ReadonlySet<string>,
+): string | undefined {
+  if (!specifier.startsWith('.')) return undefined;
+  const base = path.posix.join(path.posix.dirname(from), specifier.replace(JS_EXTENSION, ''));
+  return [`${base}.ts`, `${base}.tsx`, `${base}/index.ts`].find((candidate) =>
+    known.has(candidate),
+  );
+}
+
+/** Every resolvable relative import under `root`, one entry per (file, target, kind). */
+export function scanSourceImports(root: string): SourceImport[] {
+  const files = listSourceFiles(root);
+  const known = new Set(files);
+  const edges = new Map<string, SourceImport>();
+  for (const file of files) {
+    const parsed = parseTypeScript(file, readFileSync(path.join(root, file), 'utf8'));
+    for (const node of collectDescendants(parsed.ast)) {
+      const raw = rawImportOf(node);
+      const target = raw && resolveRelative(file, raw.specifier, known);
+      if (!raw || !target) continue;
+      edges.set(`${file}\0${target}\0${raw.kind}`, { source: file, target, kind: raw.kind });
+    }
+  }
+  return [...edges.values()];
+}
+
+const layerOf = (file: string): string => file.split('/')[0];
+
+/**
+ * Edges that make `lower` depend on any of `upper`, directly or through other
+ * layers. An edge counts when its importer is `lower` or is reachable from
+ * `lower`, and its target sits in `upper`. Reporting the last hop keeps each
+ * violation a single, individually baselinable edge.
+ */
+export function findLayerViolations(
+  edges: readonly SourceImport[],
+  lower: string,
+  upper: readonly string[],
+): SourceImport[] {
+  const outgoing = new Map<string, string[]>();
+  for (const { source, target } of edges) {
+    outgoing.set(source, [...(outgoing.get(source) ?? []), target]);
+  }
+  const reached = new Set(edges.map((e) => e.source).filter((file) => layerOf(file) === lower));
+  const queue = [...reached];
+  for (const file of queue) {
+    for (const next of outgoing.get(file) ?? []) {
+      if (reached.has(next) || upper.includes(layerOf(next))) continue;
+      reached.add(next);
+      queue.push(next);
+    }
+  }
+  return edges
+    .filter((e) => reached.has(e.source) && upper.includes(layerOf(e.target)))
+    .sort((a, b) => `${a.source}>${a.target}`.localeCompare(`${b.source}>${b.target}`));
+}
