@@ -8,9 +8,11 @@
  * compile time and `deferred` ones (`import()`) run after module
  * initialization, so only `static` edges can force initialization order.
  *
- * shortcut: not modelled are `require()`/`createRequire`, workers started via
- * `new URL('./x.js', import.meta.url)`, and non-relative aliases (`paths`,
- * `#imports`); none is used for a source file today, extend here if one is.
+ * shortcut: not modelled are `require()`/`createRequire`, non-relative aliases
+ * (`paths`, `#imports`), and workers or child processes started from
+ * `new URL('./x.js', import.meta.url)`. No relative `require()` or alias
+ * exists today, and the three `new URL` launches in `core` start files in
+ * `core` or scripts outside `src`; extend here if that changes.
  */
 import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -33,7 +35,7 @@ export interface SourceImport {
 }
 
 /** Stands in for an `import()` whose target is computed at run time. */
-const DYNAMIC_SPECIFIER = '<computed import()>';
+const COMPUTED_IMPORT = '<computed import()>';
 
 interface RawImport {
   specifier: string;
@@ -90,7 +92,7 @@ function rawImportOf(node: t.Node): RawImport | undefined {
   }
   if (t.isTSImportType(node)) return { specifier: node.source.value, kind: 'type-only' };
   if (t.isImportExpression(node)) {
-    return { specifier: staticStringValue(node.source) ?? DYNAMIC_SPECIFIER, kind: 'deferred' };
+    return { specifier: staticStringValue(node.source) ?? COMPUTED_IMPORT, kind: 'deferred' };
   }
   return undefined;
 }
@@ -125,7 +127,7 @@ export function scanSourceImports(root: string): SourceImportScan {
       const raw = rawImportOf(node);
       if (!raw) continue;
       // A computed target could be relative, so it cannot be vouched for either.
-      if (raw.specifier === DYNAMIC_SPECIFIER) {
+      if (raw.specifier === COMPUTED_IMPORT) {
         unresolved.push(`${file}: ${raw.specifier}`);
         continue;
       }

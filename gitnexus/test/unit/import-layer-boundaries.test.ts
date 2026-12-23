@@ -103,9 +103,13 @@ describe('baseline gate on synthetic graphs', () => {
   });
 
   it('fails on a new static cycle', () => {
-    expect(findInitializationCycles([edge('x.ts', 'y.ts'), edge('y.ts', 'x.ts')])).toEqual([
-      'x.ts > y.ts > x.ts',
+    const cycles = findInitializationCycles([
+      edge('a.ts', 'b.ts'),
+      edge('b.ts', 'a.ts'),
+      edge('x.ts', 'y.ts'),
+      edge('y.ts', 'x.ts'),
     ]);
+    expect(diffBaseline(cycles, ['a.ts > b.ts > a.ts']).added).toEqual(['x.ts > y.ts > x.ts']);
   });
 
   it('passes a cycle closed by a type-only or deferred import', () => {
