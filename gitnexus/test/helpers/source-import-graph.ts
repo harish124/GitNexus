@@ -11,6 +11,7 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import * as t from '@babel/types';
+import { findImportCycles } from '../../src/core/graph/import-cycles.js';
 import {
   collectDescendants,
   parseTypeScript,
@@ -93,28 +94,53 @@ function resolveRelative(
   specifier: string,
   known: ReadonlySet<string>,
 ): string | undefined {
-  if (!specifier.startsWith('.')) return undefined;
   const base = path.posix.join(path.posix.dirname(from), specifier.replace(JS_EXTENSION, ''));
   return [`${base}.ts`, `${base}.tsx`, `${base}/index.ts`].find((candidate) =>
     known.has(candidate),
   );
 }
 
-/** Every resolvable relative import under `root`, one entry per (file, target, kind). */
-export function scanSourceImports(root: string): SourceImport[] {
+export interface SourceImportScan {
+  fileCount: number;
+  edges: SourceImport[];
+  /** Relative specifiers that match no scanned file: `importer: specifier`. */
+  unresolved: string[];
+}
+
+/** Every relative import under `root`, one edge per (file, target, kind). */
+export function scanSourceImports(root: string): SourceImportScan {
   const files = listSourceFiles(root);
   const known = new Set(files);
   const edges = new Map<string, SourceImport>();
+  const unresolved: string[] = [];
   for (const file of files) {
     const parsed = parseTypeScript(file, readFileSync(path.join(root, file), 'utf8'));
     for (const node of collectDescendants(parsed.ast)) {
       const raw = rawImportOf(node);
-      const target = raw && resolveRelative(file, raw.specifier, known);
-      if (!raw || !target) continue;
+      if (!raw?.specifier.startsWith('.')) continue;
+      const target = resolveRelative(file, raw.specifier, known);
+      if (!target) {
+        unresolved.push(`${file}: ${raw.specifier}`);
+        continue;
+      }
       edges.set(`${file}\0${target}\0${raw.kind}`, { source: file, target, kind: raw.kind });
     }
   }
-  return [...edges.values()];
+  return { fileCount: files.length, edges: [...edges.values()], unresolved };
+}
+
+/**
+ * Cycles over `static` edges only, each as `a > b > … > a`. Throws when the
+ * search hits its bound, since a partial list cannot vouch for new cycles.
+ */
+export function findInitializationCycles(edges: readonly SourceImport[]): string[] {
+  const report = findImportCycles(
+    edges.filter((e) => e.kind === 'static').map(({ source, target }) => ({ source, target })),
+  );
+  if (report.enumeration !== 'complete') {
+    throw new Error(`cycle search was ${report.enumeration}; it cannot vouch for new cycles`);
+  }
+  return report.cycles.map((cycle) => cycle.join(' > '));
 }
 
 const layerOf = (file: string): string => file.split('/')[0];

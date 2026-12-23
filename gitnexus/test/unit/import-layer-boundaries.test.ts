@@ -2,12 +2,12 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
-import { findImportCycles } from '../../src/core/graph/import-cycles.js';
 import {
   BASELINE_INITIALIZATION_CYCLES,
   BASELINE_LAYER_VIOLATIONS,
 } from '../helpers/import-boundary-baseline.js';
 import {
+  findInitializationCycles,
   findLayerViolations,
   scanSourceImports,
   type SourceImport,
@@ -18,7 +18,8 @@ const LOWER_LAYER = 'core';
 const UPPER_LAYERS = ['cli', 'mcp', 'server'];
 
 const srcRoot = path.resolve(__dirname, '../../src');
-const edges = scanSourceImports(srcRoot);
+const scan = scanSourceImports(srcRoot);
+const { edges } = scan;
 
 const describeEdge = (e: SourceImport): string => `${e.source} -> ${e.target} (${e.kind})`;
 
@@ -52,26 +53,64 @@ describe('import layer boundaries', () => {
   });
 
   it('adds no static initialization cycle beyond the baseline', () => {
-    const report = findImportCycles(
-      edges.filter((e) => e.kind === 'static').map(({ source, target }) => ({ source, target })),
+    const { added, stale } = diffBaseline(
+      findInitializationCycles(edges),
+      BASELINE_INITIALIZATION_CYCLES,
     );
-    expect(report.enumeration, 'cycle search hit its bound; it cannot vouch for new cycles').toBe(
-      'complete',
-    );
-    const actual = report.enumeration === 'complete' ? report.cycles.map((c) => c.join(' > ')) : [];
-    const { added, stale } = diffBaseline(actual, BASELINE_INITIALIZATION_CYCLES);
     expect(added, 'new static import cycles; break the cycle or import lazily').toEqual([]);
     expect(stale, 'fixed; delete these lines from import-boundary-baseline.ts').toEqual([]);
   });
 
-  it('scans the real sources, with every import kind present', () => {
-    // A scanner that silently finds nothing would pass every check above.
+  it('scans the real sources completely, with every import kind present', () => {
+    // A scanner that silently finds nothing, or drops imports, would pass every check above.
+    expect(scan.fileCount).toBeGreaterThan(0);
+    expect(scan.unresolved, 'relative imports that match no source file').toEqual([]);
     expect(edges.length).toBeGreaterThan(1000);
     for (const kind of ['static', 'deferred', 'type-only'] as const) {
       expect(
         edges.some((e) => e.kind === kind),
         `no ${kind} imports found`,
       ).toBe(true);
+    }
+  });
+});
+
+/** The gate as the real-source tests apply it: what is new against a baseline. */
+const newViolations = (found: readonly SourceImport[], baseline: readonly string[]) =>
+  diffBaseline(found.map(describeEdge), baseline).added;
+
+describe('baseline gate on synthetic graphs', () => {
+  const baseline = ['core/a.ts -> mcp/old.ts (static)'];
+  const known = edge('core/a.ts', 'mcp/old.ts');
+
+  it('fails on a new direct core -> upper edge', () => {
+    const added = edge('core/a.ts', 'cli/new.ts');
+    expect(
+      newViolations(findLayerViolations([known, added], 'core', UPPER_LAYERS), baseline),
+    ).toEqual([describeEdge(added)]);
+  });
+
+  it('fails on a new transitive edge, even when type-only or deferred', () => {
+    const hop = edge('utils/u.ts', 'server/s.ts', 'type-only');
+    const found = findLayerViolations(
+      [known, edge('core/a.ts', 'utils/u.ts', 'deferred'), hop],
+      'core',
+      UPPER_LAYERS,
+    );
+    expect(newViolations(found, baseline)).toEqual([describeEdge(hop)]);
+  });
+
+  it('fails on a new static cycle', () => {
+    expect(findInitializationCycles([edge('x.ts', 'y.ts'), edge('y.ts', 'x.ts')])).toEqual([
+      'x.ts > y.ts > x.ts',
+    ]);
+  });
+
+  it('passes a cycle closed by a type-only or deferred import', () => {
+    for (const kind of ['type-only', 'deferred'] as const) {
+      expect(findInitializationCycles([edge('x.ts', 'y.ts'), edge('y.ts', 'x.ts', kind)])).toEqual(
+        [],
+      );
     }
   });
 });
@@ -128,11 +167,12 @@ describe('scanSourceImports', () => {
       "export type Inline = import('./i.js').Shape;",
     ].join('\n'),
   );
+  write('broken.ts', "import { gone } from './missing.js';");
 
   it('classifies static, type-only and deferred imports', () => {
     const kinds = Object.fromEntries(
       scanSourceImports(root)
-        .filter((e) => e.source === 'main.ts')
+        .edges.filter((e) => e.source === 'main.ts')
         .map((e) => [e.target, e.kind]),
     );
     expect(kinds).toEqual({
@@ -147,5 +187,9 @@ describe('scanSourceImports', () => {
       'd.ts': 'deferred',
       'i.ts': 'type-only',
     });
+  });
+
+  it('reports relative imports it cannot resolve', () => {
+    expect(scanSourceImports(root).unresolved).toEqual(['broken.ts: ./missing.js']);
   });
 });

@@ -51,12 +51,12 @@ jobs:
         if: github.event_name == 'pull_request' && !fromJSON(inputs.plan).run.cli
         with:
           lifecycle-scripts: 'false'
-      - name: Check shared language boundaries, import layers and tracked source files
+      - name: Check shared language boundaries and tracked source files
         if: github.event_name == 'pull_request' && !fromJSON(inputs.plan).run.cli
         working-directory: gitnexus
         env:
           GITNEXUS_LANGUAGE_BOUNDARY_BASE: HEAD^1
-        run: npm test -- test/unit/shared-tool-language-boundary.test.ts test/unit/source-control-bytes.test.ts test/unit/import-layer-boundaries.test.ts
+        run: npm test -- test/unit/shared-tool-language-boundary.test.ts test/unit/source-control-bytes.test.ts
 
   typecheck:
     if: fromJSON(inputs.plan).run.cli
