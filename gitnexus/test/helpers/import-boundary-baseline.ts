@@ -37,3 +37,11 @@ export const BASELINE_INITIALIZATION_CYCLES: readonly string[] = [
   'core/ingestion/languages/rust/import-target.ts > core/ingestion/languages/rust/simple-hooks.ts > core/ingestion/languages/rust/import-target.ts',
   'core/ingestion/languages/typescript/local-loaders.ts > core/ingestion/languages/typescript/param-destructuring.ts > core/ingestion/languages/typescript/module-kind.ts > core/ingestion/languages/typescript/local-loaders.ts',
 ];
+
+/** `import()` calls whose target is computed, so the scan cannot follow them: `importer: <computed import()>`. */
+export const BASELINE_COMPUTED_IMPORTS: readonly string[] = [
+  // Loads an optional watcher package by name.
+  'cli/watch-backend.ts: <computed import()>',
+  // Picks `./grep-scan.ts` or `./grep-scan.js` by the running extension.
+  'server/grep-worker.ts: <computed import()>',
+];

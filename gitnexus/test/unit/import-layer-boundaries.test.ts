@@ -3,10 +3,12 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import {
+  BASELINE_COMPUTED_IMPORTS,
   BASELINE_INITIALIZATION_CYCLES,
   BASELINE_LAYER_VIOLATIONS,
 } from '../helpers/import-boundary-baseline.js';
 import {
+  describeEdge,
   findInitializationCycles,
   findLayerViolations,
   scanSourceImports,
@@ -21,8 +23,6 @@ const srcRoot = path.resolve(__dirname, '../../src');
 const scan = scanSourceImports(srcRoot);
 const { edges } = scan;
 
-const describeEdge = (e: SourceImport): string => `${e.source} -> ${e.target} (${e.kind})`;
-
 const edge = (source: string, target: string, kind: SourceImport['kind'] = 'static') => ({
   source,
   target,
@@ -31,10 +31,10 @@ const edge = (source: string, target: string, kind: SourceImport['kind'] = 'stat
 
 /** What is in `actual` but not `accepted`, and what `accepted` lists that no longer exists. */
 function diffBaseline(actual: readonly string[], accepted: readonly string[]) {
-  const known = new Set(accepted);
+  const acceptedSet = new Set(accepted);
   const present = new Set(actual);
   return {
-    added: actual.filter((entry) => !known.has(entry)),
+    added: actual.filter((entry) => !acceptedSet.has(entry)),
     stale: accepted.filter((entry) => !present.has(entry)),
   };
 }
@@ -64,7 +64,9 @@ describe('import layer boundaries', () => {
   it('scans the real sources completely, with every import kind present', () => {
     // A scanner that silently finds nothing, or drops imports, would pass every check above.
     expect(scan.fileCount).toBeGreaterThan(0);
-    expect(scan.unresolved, 'relative imports that match no source file').toEqual([]);
+    const { added, stale } = diffBaseline(scan.unresolved, BASELINE_COMPUTED_IMPORTS);
+    expect(added, 'imports the scan cannot follow; use a literal relative path').toEqual([]);
+    expect(stale, 'fixed; delete these lines from import-boundary-baseline.ts').toEqual([]);
     expect(edges.length).toBeGreaterThan(1000);
     for (const kind of ['static', 'deferred', 'type-only'] as const) {
       expect(
@@ -81,19 +83,19 @@ const newViolations = (found: readonly SourceImport[], baseline: readonly string
 
 describe('baseline gate on synthetic graphs', () => {
   const baseline = ['core/a.ts -> mcp/old.ts (static)'];
-  const known = edge('core/a.ts', 'mcp/old.ts');
+  const baselinedEdge = edge('core/a.ts', 'mcp/old.ts');
 
   it('fails on a new direct core -> upper edge', () => {
     const added = edge('core/a.ts', 'cli/new.ts');
     expect(
-      newViolations(findLayerViolations([known, added], 'core', UPPER_LAYERS), baseline),
+      newViolations(findLayerViolations([baselinedEdge, added], 'core', UPPER_LAYERS), baseline),
     ).toEqual([describeEdge(added)]);
   });
 
   it('fails on a new transitive edge, even when type-only or deferred', () => {
     const hop = edge('utils/u.ts', 'server/s.ts', 'type-only');
     const found = findLayerViolations(
-      [known, edge('core/a.ts', 'utils/u.ts', 'deferred'), hop],
+      [baselinedEdge, edge('core/a.ts', 'utils/u.ts', 'deferred'), hop],
       'core',
       UPPER_LAYERS,
     );
@@ -148,7 +150,8 @@ describe('scanSourceImports', () => {
     mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
     writeFileSync(path.join(root, file), text);
   };
-  for (const file of ['t', 'v', 'd', 'r', 'i', 'rt', 'ti', 'mix', 'n']) write(`${file}.ts`, '');
+  for (const file of ['t', 'v', 'd', 'r', 'i', 'rt', 'ta', 'ti', 'mix', 'n'])
+    write(`${file}.ts`, '');
   write('dir/index.ts', '');
   write(
     'main.ts',
@@ -160,6 +163,7 @@ describe('scanSourceImports', () => {
       "import './n.js';",
       "export { r } from './r.js';",
       "export type { RT } from './rt.js';",
+      "export type * from './ta.js';",
       "import * as dir from './dir/index.js';",
       "import 'node:fs';",
       "import external from 'zod';",
@@ -168,6 +172,7 @@ describe('scanSourceImports', () => {
     ].join('\n'),
   );
   write('broken.ts', "import { gone } from './missing.js';");
+  write('computed.ts', 'export const load = (name: string) => import(name);');
 
   it('classifies static, type-only and deferred imports', () => {
     const kinds = Object.fromEntries(
@@ -183,13 +188,17 @@ describe('scanSourceImports', () => {
       'n.ts': 'static',
       'r.ts': 'static',
       'rt.ts': 'type-only',
+      'ta.ts': 'type-only',
       'dir/index.ts': 'static',
       'd.ts': 'deferred',
       'i.ts': 'type-only',
     });
   });
 
-  it('reports relative imports it cannot resolve', () => {
-    expect(scanSourceImports(root).unresolved).toEqual(['broken.ts: ./missing.js']);
+  it('reports relative and computed imports it cannot resolve', () => {
+    expect(scanSourceImports(root).unresolved).toEqual([
+      'broken.ts: ./missing.js',
+      'computed.ts: <computed import()>',
+    ]);
   });
 });

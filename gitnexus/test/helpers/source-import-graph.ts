@@ -7,6 +7,10 @@
  * edge the way `edge-reasons.ts` does: `type-only` edges are erased at
  * compile time and `deferred` ones (`import()`) run after module
  * initialization, so only `static` edges can force initialization order.
+ *
+ * shortcut: not modelled are `require()`/`createRequire`, workers started via
+ * `new URL('./x.js', import.meta.url)`, and non-relative aliases (`paths`,
+ * `#imports`); none is used for a source file today, extend here if one is.
  */
 import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -27,6 +31,9 @@ export interface SourceImport {
   target: string;
   kind: ImportKind;
 }
+
+/** Stands in for an `import()` whose target is computed at run time. */
+const DYNAMIC_SPECIFIER = '<computed import()>';
 
 interface RawImport {
   specifier: string;
@@ -83,8 +90,7 @@ function rawImportOf(node: t.Node): RawImport | undefined {
   }
   if (t.isTSImportType(node)) return { specifier: node.source.value, kind: 'type-only' };
   if (t.isImportExpression(node)) {
-    const specifier = staticStringValue(node.source);
-    if (specifier !== undefined) return { specifier, kind: 'deferred' };
+    return { specifier: staticStringValue(node.source) ?? DYNAMIC_SPECIFIER, kind: 'deferred' };
   }
   return undefined;
 }
@@ -92,11 +98,11 @@ function rawImportOf(node: t.Node): RawImport | undefined {
 function resolveRelative(
   from: string,
   specifier: string,
-  known: ReadonlySet<string>,
+  sourceFiles: ReadonlySet<string>,
 ): string | undefined {
   const base = path.posix.join(path.posix.dirname(from), specifier.replace(JS_EXTENSION, ''));
   return [`${base}.ts`, `${base}.tsx`, `${base}/index.ts`].find((candidate) =>
-    known.has(candidate),
+    sourceFiles.has(candidate),
   );
 }
 
@@ -110,15 +116,21 @@ export interface SourceImportScan {
 /** Every relative import under `root`, one edge per (file, target, kind). */
 export function scanSourceImports(root: string): SourceImportScan {
   const files = listSourceFiles(root);
-  const known = new Set(files);
+  const sourceFiles = new Set(files);
   const edges = new Map<string, SourceImport>();
   const unresolved: string[] = [];
   for (const file of files) {
     const parsed = parseTypeScript(file, readFileSync(path.join(root, file), 'utf8'));
     for (const node of collectDescendants(parsed.ast)) {
       const raw = rawImportOf(node);
-      if (!raw?.specifier.startsWith('.')) continue;
-      const target = resolveRelative(file, raw.specifier, known);
+      if (!raw) continue;
+      // A computed target could be relative, so it cannot be vouched for either.
+      if (raw.specifier === DYNAMIC_SPECIFIER) {
+        unresolved.push(`${file}: ${raw.specifier}`);
+        continue;
+      }
+      if (!raw.specifier.startsWith('.')) continue;
+      const target = resolveRelative(file, raw.specifier, sourceFiles);
       if (!target) {
         unresolved.push(`${file}: ${raw.specifier}`);
         continue;
@@ -128,6 +140,9 @@ export function scanSourceImports(root: string): SourceImportScan {
   }
   return { fileCount: files.length, edges: [...edges.values()], unresolved };
 }
+
+/** One baseline line for an edge: `importer -> imported (kind)`. */
+export const describeEdge = (e: SourceImport): string => `${e.source} -> ${e.target} (${e.kind})`;
 
 /**
  * Cycles over `static` edges only, each as `a > b > … > a`. Throws when the
