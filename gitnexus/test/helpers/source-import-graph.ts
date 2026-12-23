@@ -11,7 +11,7 @@
  * shortcut: not modelled are `require()`/`createRequire`, non-relative aliases
  * (`paths`, `#imports`), and workers or child processes started from
  * `new URL('./x.js', import.meta.url)`. No relative `require()` or alias
- * exists today, and the three `new URL` launches in `core` start files in
+ * exists today, and the `new URL` launches in `core` start files in
  * `core` or scripts outside `src`; extend here if that changes.
  */
 import { readdirSync, readFileSync } from 'node:fs';
