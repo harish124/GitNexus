@@ -103,7 +103,9 @@ function resolveRelative(
   sourceFiles: ReadonlySet<string>,
 ): string | undefined {
   const base = path.posix.join(path.posix.dirname(from), specifier.replace(JS_EXTENSION, ''));
-  const candidates = ['.ts', '.tsx', '.mts', '.cts', '/index.ts'].map((suffix) => base + suffix);
+  const candidates = ['.ts', '.tsx', '.mts', '.cts', '/index.ts', '/index.tsx'].map(
+    (suffix) => base + suffix,
+  );
   return candidates.find((candidate) => sourceFiles.has(candidate));
 }
 

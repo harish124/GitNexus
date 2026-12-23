@@ -131,6 +131,13 @@ describe('baseline gate on synthetic graphs', () => {
       );
     }
   });
+
+  it('fails when the cycle search cannot finish', () => {
+    // Every pair of 10 files imports each other: far more elementary cycles than the search cap.
+    const files = Array.from({ length: 10 }, (_, i) => `f${i}.ts`);
+    const complete = files.flatMap((a) => files.filter((b) => b !== a).map((b) => edge(a, b)));
+    expect(() => findInitializationCycles(complete)).toThrow(/cycle search was/);
+  });
 });
 
 describe('findLayerViolations', () => {
@@ -169,6 +176,7 @@ describe('scanSourceImports', () => {
   for (const file of ['t', 'v', 'd', 'r', 'i', 'rt', 'ta', 'ti', 'mix', 'n'])
     write(`${file}.ts`, '');
   write('dir/index.ts', '');
+  write('comp/index.tsx', '');
   write('esm.mts', '');
   write(
     'main.ts',
@@ -183,6 +191,7 @@ describe('scanSourceImports', () => {
       "export type * from './ta.js';",
       "import { esm } from './esm.mjs';",
       "import * as dir from './dir/index.js';",
+      "import * as comp from './comp';",
       "import 'node:fs';",
       "import external from 'zod';",
       "export const lazy = () => import('./d.js');",
@@ -209,6 +218,7 @@ describe('scanSourceImports', () => {
       'ta.ts': 'type-only',
       'esm.mts': 'static',
       'dir/index.ts': 'static',
+      'comp/index.tsx': 'static',
       'd.ts': 'deferred',
       'i.ts': 'type-only',
     });
