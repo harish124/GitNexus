@@ -42,8 +42,8 @@ interface RawImport {
   kind: ImportKind;
 }
 
-const SOURCE_FILE = /\.tsx?$/;
-const DECLARATION_FILE = /\.d\.ts$/;
+const SOURCE_FILE = /\.([mc]?ts|tsx)$/;
+const DECLARATION_FILE = /\.d\.[mc]?ts$/;
 const JS_EXTENSION = /\.(m|c)?jsx?$/;
 
 function listSourceFiles(root: string, dir = root): string[] {
@@ -103,9 +103,8 @@ function resolveRelative(
   sourceFiles: ReadonlySet<string>,
 ): string | undefined {
   const base = path.posix.join(path.posix.dirname(from), specifier.replace(JS_EXTENSION, ''));
-  return [`${base}.ts`, `${base}.tsx`, `${base}/index.ts`].find((candidate) =>
-    sourceFiles.has(candidate),
-  );
+  const candidates = ['.ts', '.tsx', '.mts', '.cts', '/index.ts'].map((suffix) => base + suffix);
+  return candidates.find((candidate) => sourceFiles.has(candidate));
 }
 
 export interface SourceImportScan {

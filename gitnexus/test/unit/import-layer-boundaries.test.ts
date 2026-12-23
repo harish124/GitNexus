@@ -29,14 +29,21 @@ const edge = (source: string, target: string, kind: SourceImport['kind'] = 'stat
   kind,
 });
 
-/** What is in `actual` but not `accepted`, and what `accepted` lists that no longer exists. */
+/**
+ * What is in `actual` but not `accepted`, and what `accepted` lists that no
+ * longer exists. Counts occurrences, so a second identical entry is still new.
+ */
 function diffBaseline(actual: readonly string[], accepted: readonly string[]) {
-  const acceptedSet = new Set(accepted);
-  const present = new Set(actual);
-  return {
-    added: actual.filter((entry) => !acceptedSet.has(entry)),
-    stale: accepted.filter((entry) => !present.has(entry)),
-  };
+  const remaining = new Map<string, number>();
+  for (const entry of accepted) remaining.set(entry, (remaining.get(entry) ?? 0) + 1);
+  const added: string[] = [];
+  for (const entry of actual) {
+    const left = remaining.get(entry) ?? 0;
+    if (left > 0) remaining.set(entry, left - 1);
+    else added.push(entry);
+  }
+  const stale = [...remaining].flatMap(([entry, left]) => Array<string>(left).fill(entry));
+  return { added, stale };
 }
 
 describe('import layer boundaries', () => {
@@ -102,6 +109,11 @@ describe('baseline gate on synthetic graphs', () => {
     expect(newViolations(found, baseline)).toEqual([describeEdge(hop)]);
   });
 
+  it('fails on a second identical entry when the baseline lists it once', () => {
+    const entry = 'cli/w.ts: <computed import()>';
+    expect(diffBaseline([entry, entry], [entry]).added).toEqual([entry]);
+  });
+
   it('fails on a new static cycle', () => {
     const cycles = findInitializationCycles([
       edge('a.ts', 'b.ts'),
@@ -157,6 +169,7 @@ describe('scanSourceImports', () => {
   for (const file of ['t', 'v', 'd', 'r', 'i', 'rt', 'ta', 'ti', 'mix', 'n'])
     write(`${file}.ts`, '');
   write('dir/index.ts', '');
+  write('esm.mts', '');
   write(
     'main.ts',
     [
@@ -168,6 +181,7 @@ describe('scanSourceImports', () => {
       "export { r } from './r.js';",
       "export type { RT } from './rt.js';",
       "export type * from './ta.js';",
+      "import { esm } from './esm.mjs';",
       "import * as dir from './dir/index.js';",
       "import 'node:fs';",
       "import external from 'zod';",
@@ -193,6 +207,7 @@ describe('scanSourceImports', () => {
       'r.ts': 'static',
       'rt.ts': 'type-only',
       'ta.ts': 'type-only',
+      'esm.mts': 'static',
       'dir/index.ts': 'static',
       'd.ts': 'deferred',
       'i.ts': 'type-only',
