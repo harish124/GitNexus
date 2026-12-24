@@ -14,7 +14,7 @@
  * exists today, and the `new URL` launches in `core` start files in
  * `core` or scripts outside `src`; extend here if that changes.
  */
-import { readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import * as t from '@babel/types';
 import { findImportCycles } from '../../src/core/graph/import-cycles.js';
@@ -43,8 +43,18 @@ interface RawImport {
 }
 
 const SOURCE_FILE = /\.([mc]?ts|tsx)$/;
+/** Declaration files emit nothing, so every import in one is `type-only`. */
 const DECLARATION_FILE = /\.d\.[mc]?ts$/;
-const JS_EXTENSION = /\.(m|c)?jsx?$/;
+/** A specifier TypeScript takes as written: an explicit TS path or a JSON asset. */
+const AS_WRITTEN = /\.([mc]?ts|tsx|json)$/;
+/** What TypeScript (NodeNext) tries for each JS extension, in its order. */
+const SUFFIXES_FOR: Record<string, readonly string[]> = {
+  '.js': ['.ts', '.tsx', '.d.ts'],
+  '.jsx': ['.tsx', '.d.ts'],
+  '.mjs': ['.mts', '.d.mts'],
+  '.cjs': ['.cts', '.d.cts'],
+};
+const EXTENSIONLESS_SUFFIXES = ['.ts', '.tsx', '.d.ts', '/index.ts', '/index.tsx', '/index.d.ts'];
 
 function listSourceFiles(root: string, dir = root): string[] {
   const files: string[] = [];
@@ -52,7 +62,7 @@ function listSourceFiles(root: string, dir = root): string[] {
     const full = path.join(dir, entry.name);
     if (entry.isDirectory()) {
       if (entry.name !== 'node_modules') files.push(...listSourceFiles(root, full));
-    } else if (SOURCE_FILE.test(entry.name) && !DECLARATION_FILE.test(entry.name)) {
+    } else if (SOURCE_FILE.test(entry.name)) {
       files.push(path.relative(root, full).split(path.sep).join('/'));
     }
   }
@@ -88,7 +98,8 @@ function rawImportOf(node: t.Node): RawImport | undefined {
     return { specifier: node.source.value, kind: typeOnly ? 'type-only' : 'static' };
   }
   if (t.isTSImportEqualsDeclaration(node) && t.isTSExternalModuleReference(node.moduleReference)) {
-    return { specifier: node.moduleReference.expression.value, kind: 'static' };
+    const kind = node.importKind === 'type' ? 'type-only' : 'static';
+    return { specifier: node.moduleReference.expression.value, kind };
   }
   if (t.isTSImportType(node)) return { specifier: node.source.value, kind: 'type-only' };
   if (t.isImportExpression(node)) {
@@ -98,19 +109,29 @@ function rawImportOf(node: t.Node): RawImport | undefined {
 }
 
 function resolveRelative(
+  root: string,
   from: string,
   specifier: string,
   sourceFiles: ReadonlySet<string>,
 ): string | undefined {
-  const base = path.posix.join(path.posix.dirname(from), specifier.replace(JS_EXTENSION, ''));
-  const candidates = ['.ts', '.tsx', '.mts', '.cts', '/index.ts', '/index.tsx'].map(
-    (suffix) => base + suffix,
-  );
+  const written = path.posix.join(path.posix.dirname(from), specifier);
+  if (AS_WRITTEN.test(written)) {
+    const found =
+      sourceFiles.has(written) ||
+      (written.endsWith('.json') && existsSync(path.join(root, written)));
+    return found ? written : undefined;
+  }
+  const extension = path.posix.extname(written);
+  const suffixes = SUFFIXES_FOR[extension];
+  const candidates = suffixes
+    ? suffixes.map((suffix) => written.slice(0, -extension.length) + suffix)
+    : EXTENSIONLESS_SUFFIXES.map((suffix) => written + suffix);
   return candidates.find((candidate) => sourceFiles.has(candidate));
 }
 
 export interface SourceImportScan {
-  fileCount: number;
+  /** Every scanned file, declaration files included. */
+  files: string[];
   edges: SourceImport[];
   /** Relative specifiers that match no scanned file: `importer: specifier`. */
   unresolved: string[];
@@ -133,15 +154,16 @@ export function scanSourceImports(root: string): SourceImportScan {
         continue;
       }
       if (!raw.specifier.startsWith('.')) continue;
-      const target = resolveRelative(file, raw.specifier, sourceFiles);
+      const target = resolveRelative(root, file, raw.specifier, sourceFiles);
       if (!target) {
         unresolved.push(`${file}: ${raw.specifier}`);
         continue;
       }
-      edges.set(`${file}\0${target}\0${raw.kind}`, { source: file, target, kind: raw.kind });
+      const kind = DECLARATION_FILE.test(file) ? 'type-only' : raw.kind;
+      edges.set(`${file}\0${target}\0${kind}`, { source: file, target, kind });
     }
   }
-  return { fileCount: files.length, edges: [...edges.values()], unresolved };
+  return { files, edges: [...edges.values()], unresolved };
 }
 
 /** One baseline line for an edge: `importer -> imported (kind)`. */

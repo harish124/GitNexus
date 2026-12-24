@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -70,7 +71,7 @@ describe('import layer boundaries', () => {
 
   it('scans the real sources completely, with every import kind present', () => {
     // A scanner that silently finds nothing, or drops imports, would pass every check above.
-    expect(scan.fileCount).toBeGreaterThan(0);
+    expect(scan.files.length).toBeGreaterThan(0);
     const { added, stale } = diffBaseline(scan.unresolved, BASELINE_COMPUTED_IMPORTS);
     expect(added, 'imports the scan cannot follow; use a literal relative path').toEqual([]);
     expect(stale, 'fixed; delete these lines from import-boundary-baseline.ts').toEqual([]);
@@ -173,11 +174,16 @@ describe('scanSourceImports', () => {
     mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
     writeFileSync(path.join(root, file), text);
   };
-  for (const file of ['t', 'v', 'd', 'r', 'i', 'rt', 'ta', 'ti', 'mix', 'n'])
+  for (const file of ['t', 'v', 'd', 'r', 'i', 'rt', 'ta', 'ti', 'mix', 'n', 'req', 'explicit'])
     write(`${file}.ts`, '');
   write('dir/index.ts', '');
   write('comp/index.tsx', '');
   write('esm.mts', '');
+  // An unrelated `.ts` sibling must not win over the `.mts` that `./esm.mjs` names.
+  write('esm.ts', '');
+  write('amb.d.ts', 'export type Amb = string;');
+  write('decl.d.ts', "export type { V } from './v.js';");
+  write('table.json', '{}');
   write(
     'main.ts',
     [
@@ -196,9 +202,19 @@ describe('scanSourceImports', () => {
       "import external from 'zod';",
       "export const lazy = () => import('./d.js');",
       "export type Inline = import('./i.js').Shape;",
+      "import type Req = require('./req.js');",
+      "import type { Amb } from './amb.js';",
+      "import type { E } from './explicit.ts';",
+      "import table from './table.json' with { type: 'json' };",
     ].join('\n'),
   );
-  write('broken.ts', "import { gone } from './missing.js';");
+  write(
+    'broken.ts',
+    [
+      "import { gone } from './missing.js';",
+      "import absent from './absent.json' with { type: 'json' };",
+    ].join('\n'),
+  );
   write('computed.ts', 'export const load = (name: string) => import(name);');
 
   it('classifies static, type-only and deferred imports', () => {
@@ -221,13 +237,79 @@ describe('scanSourceImports', () => {
       'comp/index.tsx': 'static',
       'd.ts': 'deferred',
       'i.ts': 'type-only',
+      'req.ts': 'type-only',
+      'amb.d.ts': 'type-only',
+      'explicit.ts': 'type-only',
+      'table.json': 'static',
     });
+  });
+
+  it('scans declaration files, with their imports type-only', () => {
+    const scanned = scanSourceImports(root);
+    expect(scanned.files).toContain('decl.d.ts');
+    expect(scanned.edges.filter((e) => e.source === 'decl.d.ts')).toEqual([
+      edge('decl.d.ts', 'v.ts', 'type-only'),
+    ]);
   });
 
   it('reports relative and computed imports it cannot resolve', () => {
     expect(scanSourceImports(root).unresolved).toEqual([
       'broken.ts: ./missing.js',
+      'broken.ts: ./absent.json',
       'computed.ts: <computed import()>',
     ]);
+  });
+
+  describe('agrees with the TypeScript compiler', () => {
+    // The scanner re-implements module resolution; tsc is the reference it must match.
+    const tscBin = path.resolve(__dirname, '../../node_modules/typescript/bin/tsc');
+    // tsc prints the root as given (not its realpath), with forward slashes on every platform.
+    const posixRoot = root.split(path.sep).join('/');
+    const relative = (file: string) => path.posix.relative(posixRoot, file);
+    const tsc = (...args: string[]): string[] => {
+      write(
+        'tsconfig.json',
+        JSON.stringify({
+          compilerOptions: {
+            module: 'nodenext',
+            noEmit: true,
+            allowImportingTsExtensions: true,
+            resolveJsonModule: true,
+            jsx: 'preserve',
+            types: [],
+          },
+          include: ['**/*'],
+        }),
+      );
+      const run = spawnSync(process.execPath, [tscBin, '-p', root, ...args], { encoding: 'utf8' });
+      if (run.error) throw run.error;
+      return run.stdout.split(/\r?\n/);
+    };
+
+    it('resolves every relative import to the file tsc picks', () => {
+      const pairs = new Set<string>();
+      let from = '';
+      for (const line of tsc('--traceResolution')) {
+        const resolving = /^======== Resolving module '(\..*)' from '(.*)'\. ========$/.exec(line);
+        if (resolving) from = relative(resolving[2]);
+        const resolved = /^======== Module name '\..*' was successfully resolved to '(.*)'\./.exec(
+          line,
+        );
+        if (resolved) pairs.add(`${from} -> ${relative(resolved[1])}`);
+      }
+      const scanned = new Set(
+        scanSourceImports(root).edges.map((e) => `${e.source} -> ${e.target}`),
+      );
+      expect(pairs.size).toBeGreaterThan(10);
+      expect([...scanned].sort()).toEqual([...pairs].sort());
+    });
+
+    it('scans every TypeScript file tsc includes', () => {
+      const included = tsc('--listFilesOnly')
+        .filter((file) => file.startsWith(`${posixRoot}/`))
+        .map(relative)
+        .filter((file) => /\.([mc]?ts|tsx)$/.test(file));
+      expect(scanSourceImports(root).files).toEqual(included.sort());
+    });
   });
 });
