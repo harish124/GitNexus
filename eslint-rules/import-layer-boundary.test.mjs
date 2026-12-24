@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { after, describe, it } from 'node:test';
+import { describe, it } from 'node:test';
 import tsParser from '@typescript-eslint/parser';
 import { Linter, RuleTester } from 'eslint';
 import { useImportGraphFixture } from './import-graph-fixture.mjs';
@@ -47,6 +47,13 @@ new RuleTester({ languageOptions: { parser: tsParser } }).run('import-layer-boun
       errors: [layer(1)],
     },
     {
+      name: 'on the import, not on an earlier string that looks like its path',
+      filename: fixtureFile('core/entry.ts'),
+      code: "const hint = '../cli/run.js';\nimport type { Run } from '../cli/run.js';",
+      options,
+      errors: [{ ...layer(2), column: 26 }],
+    },
+    {
       name: 'a direct import type',
       filename: fixtureFile('core/entry.ts'),
       code: "import type { Run } from '../cli/run.js';",
@@ -85,10 +92,10 @@ new RuleTester({ languageOptions: { parser: tsParser } }).run('import-layer-boun
 });
 
 describe('a long-running ESLint process', () => {
-  it('re-resolves unchanged files when a file is added', async () => {
+  it('re-resolves unchanged files when a file is added', async (t) => {
     // An editor keeps one process; a new file can change what an unchanged import resolves to.
     const dir = realpathSync.native(mkdtempSync(path.join(os.tmpdir(), 'import-rules-')));
-    after(() => rmSync(dir, { recursive: true, force: true }));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
     mkdirSync(path.join(dir, 'core'));
     writeFileSync(path.join(dir, 'core', 'a.ts'), "import '../neutral/n.js';");
     const linter = new Linter({ cwd: dir });

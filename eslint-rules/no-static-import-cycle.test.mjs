@@ -1,7 +1,8 @@
+import assert from 'node:assert/strict';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import tsParser from '@typescript-eslint/parser';
-import { RuleTester } from 'eslint';
+import { Linter, RuleTester } from 'eslint';
 import { useImportGraphFixture } from './import-graph-fixture.mjs';
 import rule from './no-static-import-cycle.mjs';
 
@@ -32,13 +33,6 @@ new RuleTester({ languageOptions: { parser: tsParser } }).run('no-static-import-
   ],
   invalid: [
     {
-      name: 'the saved cycle, after unsaved edits in another file broke it',
-      filename: fixtureFile('neutral/bridge.mts'),
-      code: "import '../cli/run.js';",
-      options,
-      errors: [cycle],
-    },
-    {
       name: 'the saved cycle, in the file that closes it',
       filename: fixtureFile('cli/run.ts'),
       code: "import '../core/entry.js';",
@@ -46,4 +40,23 @@ new RuleTester({ languageOptions: { parser: tsParser } }).run('no-static-import-
       errors: [cycle],
     },
   ],
+});
+
+describe('unsaved edits', () => {
+  it('stay in their own file: the saved cycle still reports elsewhere', () => {
+    const linter = new Linter({ cwd: root });
+    const config = {
+      files: ['**/*.ts', '**/*.mts'],
+      languageOptions: { parser: tsParser },
+      plugins: { gitnexus: { rules: { 'no-static-import-cycle': rule } } },
+      rules: { 'gitnexus/no-static-import-cycle': ['error', { root }] },
+    };
+    const lint = (file, code) =>
+      linter.verify(code, config, fixtureFile(file)).map((m) => m.messageId);
+
+    // Unsaved text in cli/run.ts breaks the cycle there...
+    assert.deepEqual(lint('cli/run.ts', 'export {};'), []);
+    // ...but another file still sees the saved cycle.
+    assert.deepEqual(lint('neutral/bridge.mts', "import '../cli/run.js';"), ['cycle']);
+  });
 });

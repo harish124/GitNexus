@@ -1,7 +1,6 @@
 /**
- * Puts each report on the import it is about: the string literal whose
- * relative specifier resolves to the imported file, or the `import()` whose
- * target is computed. Shared by `import-layer-boundary` and
+ * Puts each report on the import it is about: the import specifier that
+ * resolves to the imported file, or the `import()` whose target is computed. Shared by `import-layer-boundary` and
  * `no-static-import-cycle`.
  */
 
@@ -24,19 +23,28 @@ export function reportAtImports(context, graph, pairs) {
     for (const report of reportsByKey.get(key) ?? []) context.report({ ...where, ...report });
     reportsByKey.delete(key);
   };
-  const atSpecifier = (node, specifier) => {
-    if (typeof specifier === 'string' && specifier.startsWith('.')) {
-      reportAll({ node }, graph.resolve(specifier));
+  // Only import specifiers: an ordinary string that looks like a path must not take the report.
+  const atSource = (source) => {
+    if (!source) return;
+    if (!isStaticString(source)) {
+      reportAll({ node: source }, graph.computedImport);
+      return;
     }
+    const specifier = source.type === 'Literal' ? source.value : source.quasis[0].value.cooked;
+    if (specifier.startsWith('.')) reportAll({ node: source }, graph.resolve(specifier));
   };
   return {
-    Literal: (node) => atSpecifier(node, node.value),
-    TemplateLiteral: (node) => {
-      if (node.expressions.length === 0) atSpecifier(node, node.quasis[0].value.cooked);
+    ImportDeclaration: (node) => atSource(node.source),
+    ExportNamedDeclaration: (node) => atSource(node.source),
+    ExportAllDeclaration: (node) => atSource(node.source),
+    ImportExpression: (node) => atSource(node.source),
+    TSImportEqualsDeclaration: (node) => {
+      if (node.moduleReference.type === 'TSExternalModuleReference') {
+        atSource(node.moduleReference.expression);
+      }
     },
-    ImportExpression: (node) => {
-      if (!isStaticString(node.source)) reportAll({ node }, graph.computedImport);
-    },
+    // `import('./x.js').T` in a type; older parsers name the literal `argument`.
+    TSImportType: (node) => atSource(node.source ?? node.argument?.literal),
     'Program:exit': () => {
       for (const key of [...reportsByKey.keys()]) reportAll({ loc: { line: 1, column: 0 } }, key);
     },
