@@ -42,19 +42,21 @@ interface RawImport {
   kind: ImportKind;
 }
 
-const SOURCE_FILE = /\.([mc]?ts|tsx)$/;
+export const SOURCE_FILE = /\.([mc]?ts|tsx)$/;
 /** Declaration files emit nothing, so every import in one is `type-only`. */
 const DECLARATION_FILE = /\.d\.[mc]?ts$/;
 /** A specifier TypeScript takes as written: an explicit TS path or a JSON asset. */
-const AS_WRITTEN = /\.([mc]?ts|tsx|json)$/;
-/** What TypeScript (NodeNext) tries for each JS extension, in its order. */
-const SUFFIXES_FOR: Record<string, readonly string[]> = {
+const EXPLICIT_TARGET = /\.([mc]?ts|tsx|json)$/;
+/**
+ * What TypeScript (NodeNext, ESM) tries for each JS extension, in its order.
+ * Any other specifier, extensionless included, does not resolve in ESM.
+ */
+const TS_SUFFIXES_BY_JS_EXTENSION: Record<string, readonly string[]> = {
   '.js': ['.ts', '.tsx', '.d.ts'],
   '.jsx': ['.tsx', '.d.ts'],
   '.mjs': ['.mts', '.d.mts'],
   '.cjs': ['.cts', '.d.cts'],
 };
-const EXTENSIONLESS_SUFFIXES = ['.ts', '.tsx', '.d.ts', '/index.ts', '/index.tsx', '/index.d.ts'];
 
 function listSourceFiles(root: string, dir = root): string[] {
   const files: string[] = [];
@@ -66,7 +68,14 @@ function listSourceFiles(root: string, dir = root): string[] {
       files.push(path.relative(root, full).split(path.sep).join('/'));
     }
   }
-  return files.sort();
+  // tsc skips a declaration file whose implementation sits beside it.
+  const listed = new Set(files);
+  const shadowed = (file: string) =>
+    DECLARATION_FILE.test(file) &&
+    [file.replace(/\.d\.([mc]?)ts$/, '.$1ts'), file.replace(/\.d\.ts$/, '.tsx')].some(
+      (twin) => twin !== file && listed.has(twin),
+    );
+  return files.filter((file) => !shadowed(file)).sort();
 }
 
 /** `import type {…}`, or a braced list whose every specifier is `type`. */
@@ -115,25 +124,23 @@ function resolveRelative(
   sourceFiles: ReadonlySet<string>,
 ): string | undefined {
   const written = path.posix.join(path.posix.dirname(from), specifier);
-  if (AS_WRITTEN.test(written)) {
+  if (EXPLICIT_TARGET.test(written)) {
     const found =
       sourceFiles.has(written) ||
       (written.endsWith('.json') && existsSync(path.join(root, written)));
     return found ? written : undefined;
   }
   const extension = path.posix.extname(written);
-  const suffixes = SUFFIXES_FOR[extension];
-  const candidates = suffixes
-    ? suffixes.map((suffix) => written.slice(0, -extension.length) + suffix)
-    : EXTENSIONLESS_SUFFIXES.map((suffix) => written + suffix);
-  return candidates.find((candidate) => sourceFiles.has(candidate));
+  const suffixes = TS_SUFFIXES_BY_JS_EXTENSION[extension] ?? [];
+  const stem = written.slice(0, -extension.length);
+  return suffixes.map((suffix) => stem + suffix).find((candidate) => sourceFiles.has(candidate));
 }
 
 export interface SourceImportScan {
   /** Every scanned file, declaration files included. */
   files: string[];
   edges: SourceImport[];
-  /** Relative specifiers that match no scanned file: `importer: specifier`. */
+  /** Relative or computed specifiers that resolve to no file: `importer: specifier`. */
   unresolved: string[];
 }
 

@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
@@ -13,6 +13,7 @@ import {
   findInitializationCycles,
   findLayerViolations,
   scanSourceImports,
+  SOURCE_FILE,
   type SourceImport,
 } from '../helpers/source-import-graph.js';
 
@@ -167,13 +168,16 @@ describe('findLayerViolations', () => {
 });
 
 describe('scanSourceImports', () => {
-  const root = mkdtempSync(path.join(os.tmpdir(), 'import-graph-'));
+  // The long, canonical form: tsc prints paths as given, and Windows temp dirs can be 8.3 short names.
+  const root = realpathSync.native(mkdtempSync(path.join(os.tmpdir(), 'import-graph-')));
   afterAll(() => rmSync(root, { recursive: true, force: true }));
 
   const write = (file: string, text: string): void => {
     mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
     writeFileSync(path.join(root, file), text);
   };
+  // Same module mode as gitnexus/package.json, so tsc resolves the fixture as it does src.
+  write('package.json', JSON.stringify({ type: 'module' }));
   for (const file of ['t', 'v', 'd', 'r', 'i', 'rt', 'ta', 'ti', 'mix', 'n', 'req', 'explicit'])
     write(`${file}.ts`, '');
   write('dir/index.ts', '');
@@ -181,6 +185,16 @@ describe('scanSourceImports', () => {
   write('esm.mts', '');
   // An unrelated `.ts` sibling must not win over the `.mts` that `./esm.mjs` names.
   write('esm.ts', '');
+  write('cjsm.cts', '');
+  write('cjsm.ts', '');
+  // tsc ignores a declaration file whose implementation sits beside it.
+  write('pair.ts', '');
+  write('pair.d.ts', "import type { T } from './t.js';");
+  // The reviewer's case: core -> neutral/bridge.mjs -> cli -> core, with an unrelated bridge.ts.
+  write('core/entry.ts', "import '../neutral/bridge.mjs';");
+  write('neutral/bridge.mts', "import '../cli/run.js';");
+  write('neutral/bridge.ts', '');
+  write('cli/run.ts', "import '../core/entry.js';");
   write('amb.d.ts', 'export type Amb = string;');
   write('decl.d.ts', "export type { V } from './v.js';");
   write('table.json', '{}');
@@ -196,8 +210,9 @@ describe('scanSourceImports', () => {
       "export type { RT } from './rt.js';",
       "export type * from './ta.js';",
       "import { esm } from './esm.mjs';",
+      "import { cjsm } from './cjsm.cjs';",
       "import * as dir from './dir/index.js';",
-      "import * as comp from './comp';",
+      "import * as comp from './comp/index.js';",
       "import 'node:fs';",
       "import external from 'zod';",
       "export const lazy = () => import('./d.js');",
@@ -212,6 +227,7 @@ describe('scanSourceImports', () => {
     'broken.ts',
     [
       "import { gone } from './missing.js';",
+      "import { bare } from './v';",
       "import absent from './absent.json' with { type: 'json' };",
     ].join('\n'),
   );
@@ -233,6 +249,7 @@ describe('scanSourceImports', () => {
       'rt.ts': 'type-only',
       'ta.ts': 'type-only',
       'esm.mts': 'static',
+      'cjsm.cts': 'static',
       'dir/index.ts': 'static',
       'comp/index.tsx': 'static',
       'd.ts': 'deferred',
@@ -247,6 +264,7 @@ describe('scanSourceImports', () => {
   it('scans declaration files, with their imports type-only', () => {
     const scanned = scanSourceImports(root);
     expect(scanned.files).toContain('decl.d.ts');
+    expect(scanned.files).not.toContain('pair.d.ts');
     expect(scanned.edges.filter((e) => e.source === 'decl.d.ts')).toEqual([
       edge('decl.d.ts', 'v.ts', 'type-only'),
     ]);
@@ -255,15 +273,26 @@ describe('scanSourceImports', () => {
   it('reports relative and computed imports it cannot resolve', () => {
     expect(scanSourceImports(root).unresolved).toEqual([
       'broken.ts: ./missing.js',
+      'broken.ts: ./v',
       'broken.ts: ./absent.json',
       'computed.ts: <computed import()>',
     ]);
   });
 
+  it('catches a layer violation and cycle through an .mjs import with a .ts sibling', () => {
+    const scanned = scanSourceImports(root);
+    expect(findLayerViolations(scanned.edges, 'core', ['cli']).map(describeEdge)).toEqual([
+      'neutral/bridge.mts -> cli/run.ts (static)',
+    ]);
+    expect(findInitializationCycles(scanned.edges)).toEqual([
+      expect.stringMatching(/core\/entry\.ts > neutral\/bridge\.mts > cli\/run\.ts/),
+    ]);
+  });
+
   describe('agrees with the TypeScript compiler', () => {
     // The scanner re-implements module resolution; tsc is the reference it must match.
-    const tscBin = path.resolve(__dirname, '../../node_modules/typescript/bin/tsc');
-    // tsc prints the root as given (not its realpath), with forward slashes on every platform.
+    const tscBin = path.resolve(__dirname, '../../node_modules/typescript/lib/tsc.js');
+    // tsc prints the root as given, with forward slashes on every platform.
     const posixRoot = root.split(path.sep).join('/');
     const relative = (file: string) => path.posix.relative(posixRoot, file);
     const tsc = (...args: string[]): string[] => {
@@ -308,7 +337,7 @@ describe('scanSourceImports', () => {
       const included = tsc('--listFilesOnly')
         .filter((file) => file.startsWith(`${posixRoot}/`))
         .map(relative)
-        .filter((file) => /\.([mc]?ts|tsx)$/.test(file));
+        .filter((file) => SOURCE_FILE.test(file));
       expect(scanSourceImports(root).files).toEqual(included.sort());
     });
   });
