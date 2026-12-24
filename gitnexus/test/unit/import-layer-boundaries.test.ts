@@ -292,9 +292,13 @@ describe('scanSourceImports', () => {
   describe('agrees with the TypeScript compiler', () => {
     // The scanner re-implements module resolution; tsc is the reference it must match.
     const tscBin = path.resolve(__dirname, '../../node_modules/typescript/lib/tsc.js');
-    // tsc prints the root as given, with forward slashes on every platform.
-    const posixRoot = root.split(path.sep).join('/');
-    const relative = (file: string) => path.posix.relative(posixRoot, file);
+    // tsc prints forward slashes and may change the drive-letter case on Windows;
+    // path.relative accepts both slashes there and compares the drive case-insensitively.
+    const relative = (file: string) => path.relative(root, file).split(path.sep).join('/');
+    const insideRoot = (file: string) => {
+      const rel = path.relative(root, file);
+      return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
+    };
     const tsc = (...args: string[]): string[] => {
       write(
         'tsconfig.json',
@@ -335,7 +339,7 @@ describe('scanSourceImports', () => {
 
     it('scans every TypeScript file tsc includes', () => {
       const included = tsc('--listFilesOnly')
-        .filter((file) => file.startsWith(`${posixRoot}/`))
+        .filter(insideRoot)
         .map(relative)
         .filter((file) => SOURCE_FILE.test(file));
       expect(scanSourceImports(root).files).toEqual(included.sort());
