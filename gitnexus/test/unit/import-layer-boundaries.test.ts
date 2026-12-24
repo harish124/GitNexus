@@ -7,6 +7,8 @@ import {
   BASELINE_COMPUTED_IMPORTS,
   BASELINE_INITIALIZATION_CYCLES,
   BASELINE_LAYER_VIOLATIONS,
+  LOWER_LAYER,
+  UPPER_LAYERS,
 } from '../helpers/import-boundary-baseline.js';
 import {
   describeEdge,
@@ -16,10 +18,6 @@ import {
   SOURCE_FILE,
   type SourceImport,
 } from '../helpers/source-import-graph.js';
-
-/** `core` is the engine; the layers that sit on top of it must not leak back into it. */
-const LOWER_LAYER = 'core';
-const UPPER_LAYERS = ['cli', 'mcp', 'server'];
 
 const srcRoot = path.resolve(__dirname, '../../src');
 const scan = scanSourceImports(srcRoot);

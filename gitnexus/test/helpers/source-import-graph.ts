@@ -58,7 +58,7 @@ const TS_SUFFIXES_BY_JS_EXTENSION: Record<string, readonly string[]> = {
   '.cjs': ['.cts', '.d.cts'],
 };
 
-function listSourceFiles(root: string, dir = root): string[] {
+export function listSourceFiles(root: string, dir = root): string[] {
   const files: string[] = [];
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     const full = path.join(dir, entry.name);
@@ -117,7 +117,7 @@ function rawImportOf(node: t.Node): RawImport | undefined {
   return undefined;
 }
 
-function resolveRelative(
+export function resolveRelative(
   root: string,
   from: string,
   specifier: string,
@@ -144,33 +144,52 @@ export interface SourceImportScan {
   unresolved: string[];
 }
 
+/** One file's imports, read from `text`: its edges and what it cannot resolve. */
+export function importsOfFile(
+  root: string,
+  file: string,
+  text: string,
+  sourceFiles: ReadonlySet<string>,
+): { edges: SourceImport[]; unresolved: string[] } {
+  const edges = new Map<string, SourceImport>();
+  const unresolved: string[] = [];
+  for (const node of collectDescendants(parseTypeScript(file, text).ast)) {
+    const raw = rawImportOf(node);
+    if (!raw) continue;
+    // A computed target could be relative, so it cannot be vouched for either.
+    if (raw.specifier === COMPUTED_IMPORT) {
+      unresolved.push(`${file}: ${raw.specifier}`);
+      continue;
+    }
+    if (!raw.specifier.startsWith('.')) continue;
+    const target = resolveRelative(root, file, raw.specifier, sourceFiles);
+    if (!target) {
+      unresolved.push(`${file}: ${raw.specifier}`);
+      continue;
+    }
+    const kind = DECLARATION_FILE.test(file) ? 'type-only' : raw.kind;
+    edges.set(`${target}\0${kind}`, { source: file, target, kind });
+  }
+  return { edges: [...edges.values()], unresolved };
+}
+
 /** Every relative import under `root`, one edge per (file, target, kind). */
 export function scanSourceImports(root: string): SourceImportScan {
   const files = listSourceFiles(root);
   const sourceFiles = new Set(files);
-  const edges = new Map<string, SourceImport>();
+  const edges: SourceImport[] = [];
   const unresolved: string[] = [];
   for (const file of files) {
-    const parsed = parseTypeScript(file, readFileSync(path.join(root, file), 'utf8'));
-    for (const node of collectDescendants(parsed.ast)) {
-      const raw = rawImportOf(node);
-      if (!raw) continue;
-      // A computed target could be relative, so it cannot be vouched for either.
-      if (raw.specifier === COMPUTED_IMPORT) {
-        unresolved.push(`${file}: ${raw.specifier}`);
-        continue;
-      }
-      if (!raw.specifier.startsWith('.')) continue;
-      const target = resolveRelative(root, file, raw.specifier, sourceFiles);
-      if (!target) {
-        unresolved.push(`${file}: ${raw.specifier}`);
-        continue;
-      }
-      const kind = DECLARATION_FILE.test(file) ? 'type-only' : raw.kind;
-      edges.set(`${file}\0${target}\0${kind}`, { source: file, target, kind });
-    }
+    const found = importsOfFile(
+      root,
+      file,
+      readFileSync(path.join(root, file), 'utf8'),
+      sourceFiles,
+    );
+    edges.push(...found.edges);
+    unresolved.push(...found.unresolved);
   }
-  return { files, edges: [...edges.values()], unresolved };
+  return { files, edges, unresolved };
 }
 
 /** One baseline line for an edge: `importer -> imported (kind)`. */

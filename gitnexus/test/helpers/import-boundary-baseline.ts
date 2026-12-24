@@ -5,6 +5,10 @@
  * The tests also fail on an entry that no longer matches, so this only shrinks.
  */
 
+/** `core` is the engine; the layers that sit on top of it must not leak back into it. */
+export const LOWER_LAYER = 'core';
+export const UPPER_LAYERS: readonly string[] = ['cli', 'mcp', 'server'];
+
 /** `core` files that reach `cli`, `mcp` or `server`: `importer -> imported (kind)`. */
 export const BASELINE_LAYER_VIOLATIONS: readonly string[] = [
   'core/auto-sync/analysis-worker-launch.ts -> server/analyze-worker-protocol.ts (type-only)',
