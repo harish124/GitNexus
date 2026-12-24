@@ -194,6 +194,7 @@ export default [
   // Both check the whole src graph; the baseline of accepted entries lives in
   // gitnexus/test/helpers/import-boundary-baseline.ts. Local rules, because
   // eslint-plugin-boundaries misses core -> neutral folder -> server paths.
+  // Stale baseline entries are checked only by the Vitest gate.
   {
     files: ['gitnexus/src/**/*.{ts,tsx,mts,cts}'],
     plugins: {

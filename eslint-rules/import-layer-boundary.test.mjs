@@ -1,26 +1,23 @@
-import { rmSync } from 'node:fs';
-import { createRequire } from 'node:module';
+import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { after, describe, it } from 'node:test';
-import { fileURLToPath } from 'node:url';
 import tsParser from '@typescript-eslint/parser';
-import { RuleTester } from 'eslint';
+import { Linter, RuleTester } from 'eslint';
+import { useImportGraphFixture } from './import-graph-fixture.mjs';
 import rule from './import-layer-boundary.mjs';
 
 RuleTester.describe = describe;
 RuleTester.it = it;
 
-// The Vitest scanner fixture: core/entry.ts -> neutral/bridge.mjs (the .mts) -> cli/run.ts -> core.
-const gitnexusDir = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'gitnexus');
-const { tsImport } = createRequire(path.join(gitnexusDir, 'package.json'))('tsx/esm/api');
-const fixture = path.join(gitnexusDir, 'test', 'helpers', 'import-graph-fixture.ts');
-const root = (await tsImport(fixture, import.meta.url)).writeImportGraphFixture();
-after(() => rmSync(root, { recursive: true, force: true }));
+// core/entry.ts -> neutral/bridge.mjs (the .mts) -> cli/run.ts -> core, and more: see the fixture.
+const root = useImportGraphFixture();
 
 const options = [{ root }];
 const fixtureFile = (file) => path.join(root, file);
 const layer = (line) => ({ messageId: 'layer', line });
+const unresolved = (line) => ({ messageId: 'unresolved', line });
 
 new RuleTester({ languageOptions: { parser: tsParser } }).run('import-layer-boundary', rule, {
   valid: [
@@ -63,5 +60,55 @@ new RuleTester({ languageOptions: { parser: tsParser } }).run('import-layer-boun
       options,
       errors: [layer(1)],
     },
+    {
+      name: 'a path that passes back through core: core -> utils -> core -> utils -> server',
+      filename: fixtureFile('core/reach.ts'),
+      code: "import '../utils/hop.js';",
+      options,
+      errors: [layer(1)],
+    },
+    {
+      name: 'an extensionless import the scan cannot follow',
+      filename: fixtureFile('core/entry.ts'),
+      code: "import { x } from '../server/x';",
+      options,
+      errors: [unresolved(1)],
+    },
+    {
+      name: 'a computed import()',
+      filename: fixtureFile('core/entry.ts'),
+      code: 'export const load = (name: string) =>\n  import(name);',
+      options,
+      errors: [unresolved(2)],
+    },
   ],
+});
+
+describe('a long-running ESLint process', () => {
+  it('re-resolves unchanged files when a file is added', async () => {
+    // An editor keeps one process; a new file can change what an unchanged import resolves to.
+    const dir = realpathSync.native(mkdtempSync(path.join(os.tmpdir(), 'import-rules-')));
+    after(() => rmSync(dir, { recursive: true, force: true }));
+    mkdirSync(path.join(dir, 'core'));
+    writeFileSync(path.join(dir, 'core', 'a.ts'), "import '../neutral/n.js';");
+    const linter = new Linter({ cwd: dir });
+    const config = {
+      files: ['**/*.ts'],
+      languageOptions: { parser: tsParser },
+      plugins: { gitnexus: { rules: { 'import-layer-boundary': rule } } },
+      rules: { 'gitnexus/import-layer-boundary': ['error', { root: dir }] },
+    };
+    const lint = () =>
+      linter
+        .verify("import '../neutral/n.js';", config, path.join(dir, 'core', 'a.ts'))
+        .map((m) => m.messageId);
+
+    assert.deepEqual(lint(), ['unresolved']);
+    mkdirSync(path.join(dir, 'neutral'));
+    mkdirSync(path.join(dir, 'cli'));
+    writeFileSync(path.join(dir, 'neutral', 'n.ts'), "import '../cli/c.js';");
+    writeFileSync(path.join(dir, 'cli', 'c.ts'), '');
+    await new Promise((resolve) => setTimeout(resolve, 2100)); // past REFRESH_MS
+    assert.deepEqual(lint(), ['layer']);
+  });
 });

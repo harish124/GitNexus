@@ -38,7 +38,7 @@ export interface SourceImport {
 }
 
 /** Stands in for an `import()` whose target is computed at run time. */
-const COMPUTED_IMPORT = '<computed import()>';
+export const COMPUTED_IMPORT = '<computed import()>';
 
 interface RawImport {
   specifier: string;
@@ -216,7 +216,8 @@ export function findInitializationCycles(edges: readonly SourceImport[]): string
   return report.cycles.map((cycle) => [...cycle]);
 }
 
-const layerOf = (file: string): string => file.split('/')[0];
+/** A file's layer: its top folder under the scanned root. */
+export const layerOf = (file: string): string => file.split('/')[0];
 
 /**
  * Edges that make `lower` depend on any of `upper`, directly or through other

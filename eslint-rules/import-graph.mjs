@@ -43,8 +43,6 @@ export const rootOption = {
   additionalProperties: false,
 };
 
-const layerOf = (file) => file.split('/')[0];
-
 /** Per source root: each file's saved text, mtime and imports, and their analysis. */
 const diskGraphs = new Map();
 
@@ -103,25 +101,24 @@ function analyse(edges) {
   };
 }
 
-/** Folders other than the lower and upper layers, where a path out of `core` can pass. */
-const isNeutral = (file) =>
-  layerOf(file) !== baseline.LOWER_LAYER && !baseline.UPPER_LAYERS.includes(layerOf(file));
+const inLayer = (file, layers) => layers.includes(scanner.layerOf(file));
 
 /**
- * For a lower-layer file: each of its imports into a neutral folder that
- * leads, through neutral files only, to a new layer violation. Lets the file
- * that leaves `core` be flagged, not only the last hop.
+ * For a lower-layer file: each of its imports that leaves the lower layer and
+ * leads, without entering an upper layer, to a new layer violation. Lets the
+ * file that leaves `core` be flagged, not only the last hop.
  */
 function crossingsOutOfCore(analysis, file) {
-  if (layerOf(file) !== baseline.LOWER_LAYER || analysis.layer.length === 0) return [];
+  const { LOWER_LAYER, UPPER_LAYERS } = baseline;
+  if (!inLayer(file, [LOWER_LAYER]) || analysis.layer.length === 0) return [];
   const crossings = [];
   for (const start of new Set(analysis.outgoing.get(file) ?? [])) {
-    if (!isNeutral(start)) continue;
+    if (inLayer(start, [LOWER_LAYER, ...UPPER_LAYERS])) continue;
     const reached = new Set([start]);
     const queue = [start];
     for (const current of queue) {
       for (const next of analysis.outgoing.get(current) ?? []) {
-        if (reached.has(next) || !isNeutral(next)) continue;
+        if (reached.has(next) || inLayer(next, UPPER_LAYERS)) continue;
         reached.add(next);
         queue.push(next);
       }
@@ -135,8 +132,9 @@ function crossingsOutOfCore(analysis, file) {
 
 /**
  * What the two rules report in the linted file, from its live text:
- * `layer` and `cycles` are `[imported file, message data]` pairs, and
- * `resolve` maps a specifier written in the file to the file it imports.
+ * `layer` and `cycles` are `[imported file, message data]` pairs, `unresolved`
+ * is `[specifier, message data]` pairs, and `resolve` maps a specifier written
+ * in the file to the file it imports, or to itself when it resolves to none.
  * Undefined when the file is outside the scanned tree.
  */
 export function importGraphFor(context) {
@@ -150,13 +148,14 @@ export function importGraphFor(context) {
   const text = context.sourceCode.text;
 
   let analysis;
-  if (graph.byFile.get(file)?.text === text) {
+  let own = graph.byFile.get(file);
+  if (own?.text === text) {
     analysis = graph.analysis ??= analyse([...graph.byFile.values()].flatMap((e) => e.edges));
   } else {
-    // Unsaved or new file: swap its edges in for this lint only.
-    const live = scanner.importsOfFile(root, file, text, graph.sourceFiles).edges;
+    // Unsaved or new file: swap its imports in for this lint only.
+    own = scanner.importsOfFile(root, file, text, graph.sourceFiles);
     const saved = [...graph.byFile].flatMap(([name, entry]) => (name === file ? [] : entry.edges));
-    analysis = analyse([...saved, ...live]);
+    analysis = analyse([...saved, ...own.edges]);
   }
 
   const layer = [
@@ -168,11 +167,19 @@ export function importGraphFor(context) {
       { edge: scanner.describeEdge(e) },
     ]),
   ];
+  // Neither check can follow these, so they hide violations; entries read `file: specifier`.
+  const acceptedUnresolved = new Set(baseline.BASELINE_COMPUTED_IMPORTS);
+  const unresolved = own.unresolved
+    .filter((entry) => !acceptedUnresolved.has(entry))
+    .map((entry) => entry.slice(file.length + 2))
+    .map((specifier) => [specifier, { specifier }]);
   // A cycle's files repeat the first last, so this file's hop is the import of the next one.
   const cycles = analysis.cycles.flatMap((files) => {
     const index = files.indexOf(file);
     return index === -1 ? [] : [[files[index + 1], { cycle: scanner.describeCycle(files) }]];
   });
-  const resolve = (specifier) => scanner.resolveRelative(root, file, specifier, graph.sourceFiles);
-  return { file, layer, cycles, resolve };
+  // An import that resolves to nothing is keyed by its own specifier, as `unresolved` is.
+  const resolve = (specifier) =>
+    scanner.resolveRelative(root, file, specifier, graph.sourceFiles) ?? specifier;
+  return { file, layer, cycles, unresolved, resolve, computedImport: scanner.COMPUTED_IMPORT };
 }

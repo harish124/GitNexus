@@ -1,11 +1,11 @@
-import { importGraphFor, rootOption } from './import-graph.mjs';
-import { reportAtImports } from './import-rule-report.mjs';
-
 /**
  * Flags each import in a cycle of static imports that the baseline does not
  * list. Type-only and deferred (`import()`) imports never close a cycle.
  * Baseline: gitnexus/test/helpers/import-boundary-baseline.ts.
  */
+import { importGraphFor, rootOption } from './import-graph.mjs';
+import { reportAtImports } from './import-rule-report.mjs';
+
 export default {
   meta: {
     type: 'problem',
@@ -19,6 +19,6 @@ export default {
     const graph = importGraphFor(context);
     if (!graph || graph.cycles.length === 0) return {};
     const pairs = graph.cycles.map(([target, data]) => [target, { messageId: 'cycle', data }]);
-    return reportAtImports(context, graph.resolve, pairs);
+    return reportAtImports(context, graph, pairs);
   },
 };

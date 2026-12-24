@@ -1,21 +1,15 @@
-import { rmSync } from 'node:fs';
-import { createRequire } from 'node:module';
 import path from 'node:path';
-import { after, describe, it } from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { describe, it } from 'node:test';
 import tsParser from '@typescript-eslint/parser';
 import { RuleTester } from 'eslint';
+import { useImportGraphFixture } from './import-graph-fixture.mjs';
 import rule from './no-static-import-cycle.mjs';
 
 RuleTester.describe = describe;
 RuleTester.it = it;
 
-// The Vitest scanner fixture: core/entry.ts -> neutral/bridge.mjs (the .mts) -> cli/run.ts -> core.
-const gitnexusDir = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'gitnexus');
-const { tsImport } = createRequire(path.join(gitnexusDir, 'package.json'))('tsx/esm/api');
-const fixture = path.join(gitnexusDir, 'test', 'helpers', 'import-graph-fixture.ts');
-const root = (await tsImport(fixture, import.meta.url)).writeImportGraphFixture();
-after(() => rmSync(root, { recursive: true, force: true }));
+// core/entry.ts -> neutral/bridge.mjs (the .mts) -> cli/run.ts -> core, and more: see the fixture.
+const root = useImportGraphFixture();
 
 const options = [{ root }];
 const fixtureFile = (file) => path.join(root, file);

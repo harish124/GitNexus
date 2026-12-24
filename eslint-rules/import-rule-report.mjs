@@ -1,25 +1,32 @@
 /**
  * Puts each report on the import it is about: the string literal whose
- * relative specifier resolves to the imported file. Shared by
- * `import-layer-boundary` and `no-static-import-cycle`.
+ * relative specifier resolves to the imported file, or the `import()` whose
+ * target is computed. Shared by `import-layer-boundary` and
+ * `no-static-import-cycle`.
  */
 
+const isStaticString = (node) =>
+  (node.type === 'Literal' && typeof node.value === 'string') ||
+  (node.type === 'TemplateLiteral' && node.expressions.length === 0);
+
 /**
- * Visitors reporting `{ messageId, data }` for each `[imported file, report]`
- * pair on that file's import, or on the first line when none matches.
+ * Visitors reporting `{ messageId, data }` for each `[key, report]` pair on
+ * the import that `graph.resolve` maps to that key (an imported file, or an
+ * unresolved specifier), and on a computed `import()` for
+ * `graph.computedImport`; on the first line when nothing matches.
  */
-export function reportAtImports(context, resolve, pairs) {
-  const reportsByTarget = new Map();
-  for (const [target, report] of pairs) {
-    reportsByTarget.set(target, [...(reportsByTarget.get(target) ?? []), report]);
+export function reportAtImports(context, graph, pairs) {
+  const reportsByKey = new Map();
+  for (const [key, report] of pairs) {
+    reportsByKey.set(key, [...(reportsByKey.get(key) ?? []), report]);
   }
-  const reportAll = (where, target) => {
-    for (const report of reportsByTarget.get(target) ?? []) context.report({ ...where, ...report });
-    reportsByTarget.delete(target);
+  const reportAll = (where, key) => {
+    for (const report of reportsByKey.get(key) ?? []) context.report({ ...where, ...report });
+    reportsByKey.delete(key);
   };
   const atSpecifier = (node, specifier) => {
     if (typeof specifier === 'string' && specifier.startsWith('.')) {
-      reportAll({ node }, resolve(specifier));
+      reportAll({ node }, graph.resolve(specifier));
     }
   };
   return {
@@ -27,10 +34,11 @@ export function reportAtImports(context, resolve, pairs) {
     TemplateLiteral: (node) => {
       if (node.expressions.length === 0) atSpecifier(node, node.quasis[0].value.cooked);
     },
+    ImportExpression: (node) => {
+      if (!isStaticString(node.source)) reportAll({ node }, graph.computedImport);
+    },
     'Program:exit': () => {
-      for (const target of [...reportsByTarget.keys()]) {
-        reportAll({ loc: { line: 1, column: 0 } }, target);
-      }
+      for (const key of [...reportsByKey.keys()]) reportAll({ loc: { line: 1, column: 0 } }, key);
     },
   };
 }

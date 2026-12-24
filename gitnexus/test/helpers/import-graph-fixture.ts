@@ -29,11 +29,18 @@ export function writeImportGraphFixture(): string {
   // tsc ignores a declaration file whose implementation sits beside it.
   write('pair.ts', '');
   write('pair.d.ts', "import type { T } from './t.js';");
-  // The reviewer's case: core -> neutral/bridge.mjs -> cli -> core, with an unrelated bridge.ts.
+  // An indirect path out of core and a cycle, through an .mjs import whose .mts
+  // must win over an unrelated bridge.ts: core -> neutral/bridge.mjs -> cli -> core.
   write('core/entry.ts', "import '../neutral/bridge.mjs';");
   write('neutral/bridge.mts', "import '../cli/run.js';");
   write('neutral/bridge.ts', '');
   write('cli/run.ts', "import '../core/entry.js';");
+  // A longer path out of core that passes back through core: core/reach -> utils -> core/inner -> utils -> server.
+  write('core/reach.ts', "import '../utils/hop.js';");
+  write('utils/hop.ts', "import '../core/inner.js';");
+  write('core/inner.ts', "import '../utils/far.js';");
+  write('utils/far.ts', "import '../server/api.js';");
+  write('server/api.ts', '');
   write('amb.d.ts', 'export type Amb = string;');
   write('decl.d.ts', "export type { V } from './v.js';");
   write('table.json', '{}');
