@@ -33,6 +33,13 @@ new RuleTester({ languageOptions: { parser: tsParser } }).run('no-static-import-
   ],
   invalid: [
     {
+      name: 'on the static import, not an import type of the same file before it',
+      filename: fixtureFile('cli/run.ts'),
+      code: "import type { Entry } from '../core/entry.js';\nimport '../core/entry.js';",
+      options,
+      errors: [{ ...cycle, line: 2 }],
+    },
+    {
       name: 'the saved cycle, in the file that closes it',
       filename: fixtureFile('cli/run.ts'),
       code: "import '../core/entry.js';",

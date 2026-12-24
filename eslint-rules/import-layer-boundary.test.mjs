@@ -82,6 +82,13 @@ new RuleTester({ languageOptions: { parser: tsParser } }).run('import-layer-boun
       errors: [unresolved(1)],
     },
     {
+      name: 'two computed import()s: one report each, on its own line',
+      filename: fixtureFile('core/entry.ts'),
+      code: 'export const a = (n: string) => import(n);\nexport const b = (n: string) => import(n);',
+      options,
+      errors: [unresolved(1), unresolved(2)],
+    },
+    {
       name: 'a computed import()',
       filename: fixtureFile('core/entry.ts'),
       code: 'export const load = (name: string) =>\n  import(name);',

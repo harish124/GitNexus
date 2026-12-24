@@ -18,7 +18,11 @@ export default {
   create(context) {
     const graph = importGraphFor(context);
     if (!graph || graph.cycles.length === 0) return {};
-    const pairs = graph.cycles.map(([target, data]) => [target, { messageId: 'cycle', data }]);
+    const pairs = graph.cycles.map(([target, data]) => [
+      target,
+      // Only a static import is part of the cycle; a type-only one before it is not.
+      { messageId: 'cycle', data, staticOnly: true },
+    ]);
     return reportAtImports(context, graph, pairs);
   },
 };

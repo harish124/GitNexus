@@ -8,45 +8,75 @@ const isStaticString = (node) =>
   (node.type === 'Literal' && typeof node.value === 'string') ||
   (node.type === 'TemplateLiteral' && node.expressions.length === 0);
 
+/** `import type`, or a braced list whose every specifier is a type, as the scanner reads it. */
+const typeOnly = (kind, specifiers, isType) =>
+  kind === 'type' || (specifiers.length > 0 && specifiers.every(isType));
+
 /**
- * Visitors reporting `{ messageId, data }` for each `[key, report]` pair on
- * the import that `graph.resolve` maps to that key (an imported file, or an
- * unresolved specifier), and on a computed `import()` for
- * `graph.computedImport`; on the first line when nothing matches.
+ * Visitors reporting `{ messageId, data, staticOnly? }` for each
+ * `[key, report]` pair on the import that `graph.resolve` maps to that key (an
+ * imported file, or an unresolved specifier), and on a computed `import()` for
+ * `graph.computedImport`. A `staticOnly` report skips type-only and `import()`
+ * imports. Equal reports go one per matching import, in order; whatever is
+ * left goes on the first line.
  */
 export function reportAtImports(context, graph, pairs) {
   const reportsByKey = new Map();
   for (const [key, report] of pairs) {
     reportsByKey.set(key, [...(reportsByKey.get(key) ?? []), report]);
   }
-  const reportAll = (where, key) => {
-    for (const report of reportsByKey.get(key) ?? []) context.report({ ...where, ...report });
-    reportsByKey.delete(key);
+  const emit = (where, { staticOnly, ...report }) => context.report({ ...where, ...report });
+  const reportAt = (node, key, kind) => {
+    const left = [];
+    const seen = new Set();
+    for (const report of reportsByKey.get(key) ?? []) {
+      const id = JSON.stringify([report.messageId, report.data]);
+      if (seen.has(id) || (report.staticOnly && kind !== 'static')) {
+        left.push(report);
+      } else {
+        seen.add(id);
+        emit({ node }, report);
+      }
+    }
+    if (left.length > 0) reportsByKey.set(key, left);
+    else reportsByKey.delete(key);
   };
   // Only import specifiers: an ordinary string that looks like a path must not take the report.
-  const atSource = (source) => {
+  const atSource = (source, kind) => {
     if (!source) return;
     if (!isStaticString(source)) {
-      reportAll({ node: source }, graph.computedImport);
+      reportAt(source, graph.computedImport, kind);
       return;
     }
     const specifier = source.type === 'Literal' ? source.value : source.quasis[0].value.cooked;
-    if (specifier.startsWith('.')) reportAll({ node: source }, graph.resolve(specifier));
+    if (specifier.startsWith('.')) reportAt(source, graph.resolve(specifier), kind);
   };
+  const declarationKind = (kind, specifiers, isType) =>
+    typeOnly(kind, specifiers, isType) ? 'type-only' : 'static';
   return {
-    ImportDeclaration: (node) => atSource(node.source),
-    ExportNamedDeclaration: (node) => atSource(node.source),
-    ExportAllDeclaration: (node) => atSource(node.source),
-    ImportExpression: (node) => atSource(node.source),
+    ImportDeclaration: (node) =>
+      atSource(
+        node.source,
+        declarationKind(node.importKind, node.specifiers, (s) => s.importKind === 'type'),
+      ),
+    ExportNamedDeclaration: (node) =>
+      atSource(
+        node.source,
+        declarationKind(node.exportKind, node.specifiers, (s) => s.exportKind === 'type'),
+      ),
+    ExportAllDeclaration: (node) => atSource(node.source, declarationKind(node.exportKind, [])),
+    ImportExpression: (node) => atSource(node.source, 'deferred'),
     TSImportEqualsDeclaration: (node) => {
       if (node.moduleReference.type === 'TSExternalModuleReference') {
-        atSource(node.moduleReference.expression);
+        atSource(node.moduleReference.expression, declarationKind(node.importKind, []));
       }
     },
     // `import('./x.js').T` in a type; older parsers name the literal `argument`.
-    TSImportType: (node) => atSource(node.source ?? node.argument?.literal),
+    TSImportType: (node) => atSource(node.source ?? node.argument?.literal, 'type-only'),
     'Program:exit': () => {
-      for (const key of [...reportsByKey.keys()]) reportAll({ loc: { line: 1, column: 0 } }, key);
+      for (const reports of reportsByKey.values()) {
+        for (const report of reports) emit({ loc: { line: 1, column: 0 } }, report);
+      }
     },
   };
 }

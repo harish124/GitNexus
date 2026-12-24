@@ -196,7 +196,7 @@ export default [
   // eslint-plugin-boundaries misses core -> neutral folder -> server paths.
   // Stale baseline entries are checked only by the Vitest gate.
   {
-    files: ['gitnexus/src/**/*.{ts,tsx,mts,cts}'],
+    files: ['gitnexus/src/**/*.{ts,tsx}'],
     plugins: {
       gitnexus: gitnexusLocalPlugin,
     },
