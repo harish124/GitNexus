@@ -1,6 +1,7 @@
 /**
  * Existing violations, accepted so CI can fail on every NEW one from day one.
- * Each entry is one edge or one cycle; fix the code, then delete its line.
+ * Each entry is one edge, one cycle, or one import the scan cannot follow;
+ * fix the code, then delete its line.
  * The tests also fail on an entry that no longer matches, so this only shrinks.
  */
 
