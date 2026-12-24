@@ -4,9 +4,19 @@
  * `no-static-import-cycle`.
  */
 
-const isStaticString = (node) =>
-  (node.type === 'Literal' && typeof node.value === 'string') ||
-  (node.type === 'TemplateLiteral' && node.expressions.length === 0);
+/** Compile-time string from a literal, template without holes, or `+` chain, as the scanner reads it. */
+function staticString(node) {
+  if (node.type === 'Literal' && typeof node.value === 'string') return node.value;
+  if (node.type === 'TemplateLiteral' && node.expressions.length === 0) {
+    return node.quasis[0].value.cooked ?? node.quasis[0].value.raw;
+  }
+  if (node.type === 'BinaryExpression' && node.operator === '+') {
+    const left = staticString(node.left);
+    const right = staticString(node.right);
+    if (left !== undefined && right !== undefined) return left + right;
+  }
+  return undefined;
+}
 
 /** `import type`, or a braced list whose every specifier is a type, as the scanner reads it. */
 const typeOnly = (kind, specifiers, isType) =>
@@ -44,11 +54,11 @@ export function reportAtImports(context, graph, pairs) {
   // Only import specifiers: an ordinary string that looks like a path must not take the report.
   const atSource = (source, kind) => {
     if (!source) return;
-    if (!isStaticString(source)) {
+    const specifier = staticString(source);
+    if (specifier === undefined) {
       reportAt(source, graph.computedImport, kind);
       return;
     }
-    const specifier = source.type === 'Literal' ? source.value : source.quasis[0].value.cooked;
     if (specifier.startsWith('.')) reportAt(source, graph.resolve(specifier), kind);
   };
   const declarationKind = (kind, specifiers, isType) =>

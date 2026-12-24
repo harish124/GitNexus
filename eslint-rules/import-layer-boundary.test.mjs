@@ -54,6 +54,13 @@ new RuleTester({ languageOptions: { parser: tsParser } }).run('import-layer-boun
       errors: [{ ...layer(2), column: 26 }],
     },
     {
+      name: 'an import() whose target is a + chain of strings, on the import',
+      filename: fixtureFile('core/entry.ts'),
+      code: "export const a = 1;\nexport const run = () => import('../cli/' + 'run.js');",
+      options,
+      errors: [layer(2)],
+    },
+    {
       name: 'a direct import type',
       filename: fixtureFile('core/entry.ts'),
       code: "import type { Run } from '../cli/run.js';",
