@@ -1,6 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
-import os from 'node:os';
+import { rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import {
@@ -11,6 +10,7 @@ import {
   UPPER_LAYERS,
 } from '../helpers/import-boundary-baseline.js';
 import {
+  describeCycle,
   describeEdge,
   findInitializationCycles,
   findLayerViolations,
@@ -18,6 +18,7 @@ import {
   SOURCE_FILE,
   type SourceImport,
 } from '../helpers/source-import-graph.js';
+import { writeImportGraphFixture } from '../helpers/import-graph-fixture.js';
 
 const srcRoot = path.resolve(__dirname, '../../src');
 const scan = scanSourceImports(srcRoot);
@@ -61,7 +62,7 @@ describe('import layer boundaries', () => {
 
   it('adds no static initialization cycle beyond the baseline', () => {
     const { added, stale } = diffBaseline(
-      findInitializationCycles(edges),
+      findInitializationCycles(edges).map(describeCycle),
       BASELINE_INITIALIZATION_CYCLES,
     );
     expect(added, 'new static import cycles; break the cycle or import lazily').toEqual([]);
@@ -120,7 +121,7 @@ describe('baseline gate on synthetic graphs', () => {
       edge('b.ts', 'a.ts'),
       edge('x.ts', 'y.ts'),
       edge('y.ts', 'x.ts'),
-    ]);
+    ]).map(describeCycle);
     expect(diffBaseline(cycles, ['a.ts > b.ts > a.ts']).added).toEqual(['x.ts > y.ts > x.ts']);
   });
 
@@ -166,70 +167,8 @@ describe('findLayerViolations', () => {
 });
 
 describe('scanSourceImports', () => {
-  // The long, canonical form: tsc prints paths as given, and Windows temp dirs can be 8.3 short names.
-  const root = realpathSync.native(mkdtempSync(path.join(os.tmpdir(), 'import-graph-')));
+  const root = writeImportGraphFixture();
   afterAll(() => rmSync(root, { recursive: true, force: true }));
-
-  const write = (file: string, text: string): void => {
-    mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
-    writeFileSync(path.join(root, file), text);
-  };
-  // Same module mode as gitnexus/package.json, so tsc resolves the fixture as it does src.
-  write('package.json', JSON.stringify({ type: 'module' }));
-  for (const file of ['t', 'v', 'd', 'r', 'i', 'rt', 'ta', 'ti', 'mix', 'n', 'req', 'explicit'])
-    write(`${file}.ts`, '');
-  write('dir/index.ts', '');
-  write('comp/index.tsx', '');
-  write('esm.mts', '');
-  // An unrelated `.ts` sibling must not win over the `.mts` that `./esm.mjs` names.
-  write('esm.ts', '');
-  write('cjsm.cts', '');
-  write('cjsm.ts', '');
-  // tsc ignores a declaration file whose implementation sits beside it.
-  write('pair.ts', '');
-  write('pair.d.ts', "import type { T } from './t.js';");
-  // The reviewer's case: core -> neutral/bridge.mjs -> cli -> core, with an unrelated bridge.ts.
-  write('core/entry.ts', "import '../neutral/bridge.mjs';");
-  write('neutral/bridge.mts', "import '../cli/run.js';");
-  write('neutral/bridge.ts', '');
-  write('cli/run.ts', "import '../core/entry.js';");
-  write('amb.d.ts', 'export type Amb = string;');
-  write('decl.d.ts', "export type { V } from './v.js';");
-  write('table.json', '{}');
-  write(
-    'main.ts',
-    [
-      "import { v } from './v.js';",
-      "import type { T } from './t.js';",
-      "import { type A, type B } from './ti.js';",
-      "import { type C, value } from './mix.js';",
-      "import './n.js';",
-      "export { r } from './r.js';",
-      "export type { RT } from './rt.js';",
-      "export type * from './ta.js';",
-      "import { esm } from './esm.mjs';",
-      "import { cjsm } from './cjsm.cjs';",
-      "import * as dir from './dir/index.js';",
-      "import * as comp from './comp/index.js';",
-      "import 'node:fs';",
-      "import external from 'zod';",
-      "export const lazy = () => import('./d.js');",
-      "export type Inline = import('./i.js').Shape;",
-      "import type Req = require('./req.js');",
-      "import type { Amb } from './amb.js';",
-      "import type { E } from './explicit.ts';",
-      "import table from './table.json' with { type: 'json' };",
-    ].join('\n'),
-  );
-  write(
-    'broken.ts',
-    [
-      "import { gone } from './missing.js';",
-      "import { bare } from './v';",
-      "import absent from './absent.json' with { type: 'json' };",
-    ].join('\n'),
-  );
-  write('computed.ts', 'export const load = (name: string) => import(name);');
 
   it('classifies static, type-only and deferred imports', () => {
     const kinds = Object.fromEntries(
@@ -282,7 +221,7 @@ describe('scanSourceImports', () => {
     expect(findLayerViolations(scanned.edges, 'core', ['cli']).map(describeEdge)).toEqual([
       'neutral/bridge.mts -> cli/run.ts (static)',
     ]);
-    expect(findInitializationCycles(scanned.edges)).toEqual([
+    expect(findInitializationCycles(scanned.edges).map(describeCycle)).toEqual([
       expect.stringMatching(/core\/entry\.ts > neutral\/bridge\.mts > cli\/run\.ts/),
     ]);
   });
@@ -298,8 +237,8 @@ describe('scanSourceImports', () => {
       return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
     };
     const tsc = (...args: string[]): string[] => {
-      write(
-        'tsconfig.json',
+      writeFileSync(
+        path.join(root, 'tsconfig.json'),
         JSON.stringify({
           compilerOptions: {
             module: 'nodenext',

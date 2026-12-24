@@ -192,7 +192,8 @@ export default [
 
   // core must not reach cli/mcp/server, and no new static import cycles.
   // Both check the whole src graph; the baseline of accepted entries lives in
-  // gitnexus/test/helpers/import-boundary-baseline.ts.
+  // gitnexus/test/helpers/import-boundary-baseline.ts. Local rules, because
+  // eslint-plugin-boundaries misses core -> neutral folder -> server paths.
   {
     files: ['gitnexus/src/**/*.{ts,tsx,mts,cts}'],
     plugins: {

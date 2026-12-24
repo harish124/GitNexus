@@ -1,9 +1,12 @@
-import { analyse, byTarget, reportAtImports, rootOption, SOURCE_ROOT } from './import-graph.mjs';
+import { importGraphFor, rootOption } from './import-graph.mjs';
+import { reportAtImports } from './import-rule-report.mjs';
 
 /**
  * Flags an import that makes `core` depend on `cli`, `mcp` or `server`,
  * directly or through other folders, unless the baseline already lists it.
- * Layers and baseline: gitnexus/test/helpers/import-boundary-baseline.ts.
+ * Every import kind counts: static, `import type` and `import()`.
+ * An indirect path is flagged twice: on the `core` import that leaves `core`,
+ * and on the last hop. Layers and baseline: gitnexus/test/helpers/import-boundary-baseline.ts.
  */
 export default {
   meta: {
@@ -15,16 +18,9 @@ export default {
     },
   },
   create(context) {
-    const root = context.options[0]?.root ?? SOURCE_ROOT;
-    const graph = analyse(root, context.filename, context.sourceCode.text);
-    const mine = graph?.layer.filter((e) => e.source === graph.rel) ?? [];
-    if (mine.length === 0) return {};
-    return reportAtImports(
-      context,
-      graph.resolve,
-      byTarget(
-        mine.map((e) => [e.target, { messageId: 'layer', data: { edge: graph.describeEdge(e) } }]),
-      ),
-    );
+    const graph = importGraphFor(context);
+    if (!graph || graph.layer.length === 0) return {};
+    const pairs = graph.layer.map(([target, data]) => [target, { messageId: 'layer', data }]);
+    return reportAtImports(context, graph.resolve, pairs);
   },
 };

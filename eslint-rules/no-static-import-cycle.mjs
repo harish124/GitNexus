@@ -1,4 +1,5 @@
-import { analyse, byTarget, reportAtImports, rootOption, SOURCE_ROOT } from './import-graph.mjs';
+import { importGraphFor, rootOption } from './import-graph.mjs';
+import { reportAtImports } from './import-rule-report.mjs';
 
 /**
  * Flags each import in a cycle of static imports that the baseline does not
@@ -15,14 +16,9 @@ export default {
     },
   },
   create(context) {
-    const root = context.options[0]?.root ?? SOURCE_ROOT;
-    const graph = analyse(root, context.filename, context.sourceCode.text);
-    // Each cycle reads `a > b > … > a`; this file's hop is the import of the next file.
-    const hops = (graph?.cycles ?? []).flatMap((cycle) => {
-      const files = cycle.split(' > ');
-      const at = files.indexOf(graph.rel);
-      return at === -1 ? [] : [[files[at + 1], { messageId: 'cycle', data: { cycle } }]];
-    });
-    return hops.length === 0 ? {} : reportAtImports(context, graph.resolve, byTarget(hops));
+    const graph = importGraphFor(context);
+    if (!graph || graph.cycles.length === 0) return {};
+    const pairs = graph.cycles.map(([target, data]) => [target, { messageId: 'cycle', data }]);
+    return reportAtImports(context, graph.resolve, pairs);
   },
 };

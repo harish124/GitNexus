@@ -13,6 +13,9 @@
  * `new URL('./x.js', import.meta.url)`. No relative `require()` or alias
  * exists today, and the `new URL` launches in `core` start files in
  * `core` or scripts outside `src`; extend here if that changes.
+ *
+ * Not test-only: the ESLint rules in eslint-rules/import-graph.mjs load this
+ * file and import-boundary-baseline.ts, so lint and Vitest share one scanner.
  */
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -195,18 +198,22 @@ export function scanSourceImports(root: string): SourceImportScan {
 /** One baseline line for an edge: `importer -> imported (kind)`. */
 export const describeEdge = (e: SourceImport): string => `${e.source} -> ${e.target} (${e.kind})`;
 
+/** One baseline line for a cycle: `a > b > … > a`. */
+export const describeCycle = (files: readonly string[]): string => files.join(' > ');
+
 /**
- * Cycles over `static` edges only, each as `a > b > … > a`. Throws when the
- * search hits its bound, since a partial list cannot vouch for new cycles.
+ * Cycles over `static` edges only, each as its files with the first repeated
+ * last. Throws when the search hits its bound, since a partial list cannot
+ * vouch for new cycles.
  */
-export function findInitializationCycles(edges: readonly SourceImport[]): string[] {
+export function findInitializationCycles(edges: readonly SourceImport[]): string[][] {
   const report = findImportCycles(
     edges.filter((e) => e.kind === 'static').map(({ source, target }) => ({ source, target })),
   );
   if (report.enumeration !== 'complete') {
     throw new Error(`cycle search was ${report.enumeration}; it cannot vouch for new cycles`);
   }
-  return report.cycles.map((cycle) => cycle.join(' > '));
+  return report.cycles.map((cycle) => [...cycle]);
 }
 
 const layerOf = (file: string): string => file.split('/')[0];
