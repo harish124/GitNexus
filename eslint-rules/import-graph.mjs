@@ -63,7 +63,8 @@ function cacheEntry(root, file, text, mtimeMs, sourceFiles) {
   try {
     imports = scanner.importsOfFile(root, file, text, sourceFiles);
   } catch (error) {
-    // A saved file that does not parse must not abort linting every other file.
+    // A syntax error in a saved file must not abort linting every other file;
+    // any other scanner error is a bug and still throws.
     // It gets ESLint's parse error itself, and its importers an `unparsed` report.
     if (error?.code !== 'BABEL_PARSER_SYNTAX_ERROR') throw error;
     imports = { edges: [], unresolvedSpecifiers: [] };
@@ -72,7 +73,9 @@ function cacheEntry(root, file, text, mtimeMs, sourceFiles) {
   // JSON files are not listed, so their adds and deletes show only here.
   const jsonImports = [
     ...imports.edges.map((e) => e.target),
-    ...imports.unresolvedSpecifiers.map((s) => path.posix.join(path.posix.dirname(file), s)),
+    ...imports.unresolvedSpecifiers
+      .filter((s) => s !== scanner.COMPUTED_IMPORT)
+      .map((s) => path.posix.join(path.posix.dirname(file), s)),
   ]
     .filter((target) => target.endsWith('.json'))
     .map((target) => ({ target, exists: existsSync(path.join(root, target)) }));
@@ -163,7 +166,6 @@ function reachableBelowUpper(outgoing, from) {
 function hopsToViolations(analysis, file) {
   const { LOWER_LAYER, UPPER_LAYERS } = baseline;
   if (analysis.layer.length === 0 || !analysis.fromLower.has(file)) return [];
-  if (inLayer(file, UPPER_LAYERS)) return [];
   const hops = [];
   for (const start of new Set(analysis.outgoing.get(file) ?? [])) {
     if (inLayer(start, [LOWER_LAYER, ...UPPER_LAYERS])) continue;

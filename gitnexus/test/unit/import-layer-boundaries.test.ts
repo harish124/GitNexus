@@ -243,11 +243,13 @@ describe('scanSourceImports', () => {
       writeFileSync(path.join(dir, 'core', 'late.cts'), '');
       // An immediately called function runs at load time: still static.
       writeFileSync(path.join(dir, 'core', 'boot.cts'), "(() => require('../server/b.cjs'))();");
+      writeFileSync(path.join(dir, 'core', 'opt.cts'), "(() => require('../server/b.cjs'))?.();");
       const { edges: found } = scanSourceImports(dir);
       // A require() inside a function runs later, like import().
       expect(found).toEqual([
         edge('core/a.cts', 'server/b.cts'),
         edge('core/boot.cts', 'server/b.cts'),
+        edge('core/opt.cts', 'server/b.cts'),
         edge('server/b.cts', 'core/a.cts'),
         edge('server/b.cts', 'core/late.cts', 'deferred'),
       ]);

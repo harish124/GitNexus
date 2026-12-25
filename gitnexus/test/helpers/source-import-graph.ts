@@ -176,7 +176,9 @@ function collectRawImports(node: t.Node, inFunction = false, out: RawImport[] = 
   forEachChild(node, (child) => {
     const raw = rawImportOf(child, inFunction);
     if (raw) out.push(raw);
-    const runsLater = t.isFunction(child) && !(t.isCallExpression(node) && node.callee === child);
+    const calledOnTheSpot =
+      (t.isCallExpression(node) || t.isOptionalCallExpression(node)) && node.callee === child;
+    const runsLater = t.isFunction(child) && !calledOnTheSpot;
     collectRawImports(child, inFunction || runsLater, out);
   });
   return out;
