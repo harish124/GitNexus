@@ -163,6 +163,24 @@ const CASES: { name: string; from: string; files: Tree; expect: string[] }[] = [
     },
     expect: [],
   },
+  {
+    name: 'an extensionless require() finds a JSON file, as CommonJS does',
+    from: `${PR}5055503320`,
+    files: {
+      'a.cts': "export const settings = require('./settings');",
+      'settings.json': '{}',
+    },
+    expect: [],
+  },
+  {
+    name: 'a require() in a computed method key runs at load time and closes a cycle',
+    from: `${PR}5055503325`,
+    files: {
+      'a.cts': "export const o = { [(require('./b.cjs'), 'm')]() {} };",
+      'b.cts': "import './a.cjs';",
+    },
+    expect: ['a.cts:1 cycle', 'b.cts:1 cycle'],
+  },
 ];
 
 const config = (root: string): Linter.Config => ({

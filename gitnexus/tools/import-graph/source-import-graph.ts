@@ -169,7 +169,10 @@ export function resolveRelative(
     : commonJs
       ? COMMONJS_SUFFIXES.map((suffix) => written + suffix)
       : [];
-  return candidates.find((candidate) => sourceFiles.has(candidate));
+  const found = candidates.find((candidate) => sourceFiles.has(candidate));
+  // CommonJS (with resolveJsonModule) then tries JSON, which is not a listed source file.
+  if (found || suffixes || !commonJs) return found;
+  return existsSync(path.join(root, `${written}.json`)) ? `${written}.json` : undefined;
 }
 
 export interface SourceImportScan {
@@ -184,20 +187,26 @@ export interface SourceImportScan {
  * Every import in a parsed file, in source order, with whether it sits inside
  * a function that runs later. An immediately called function runs at load
  * time, so it does not count. Same test as `runsLater` in eslint-rules/import-rule-report.ts.
+ * `outside`: whether `node` itself sits in such a function, for a method's computed key.
  */
 function collectRawImports(
   node: t.Node,
   inFunction = false,
   out: RawImport[] = [],
   awaited = false,
+  outside = inFunction,
 ): RawImport[] {
   forEachChild(node, (child) => {
-    const raw = rawImportOf(child, inFunction, awaited);
+    // Babel puts a method's key inside the method, but a computed key runs where the method is defined.
+    const computedKey =
+      t.isFunction(node) && 'computed' in node && node.computed && node.key === child;
+    const here = computedKey ? outside : inFunction;
+    const raw = rawImportOf(child, here, awaited);
     if (raw) out.push(raw);
     const calledOnTheSpot =
       (t.isCallExpression(node) || t.isOptionalCallExpression(node)) && node.callee === child;
     const runsLater = t.isFunction(child) && !calledOnTheSpot;
-    collectRawImports(child, inFunction || runsLater, out, awaited || t.isAwaitExpression(child));
+    collectRawImports(child, here || runsLater, out, awaited || t.isAwaitExpression(child), here);
   });
   return out;
 }

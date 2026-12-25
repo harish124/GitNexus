@@ -213,6 +213,21 @@ describe('a long-running ESLint process, JSON imports', () => {
     await pastRefresh();
     assert.deepEqual(lint(), []);
   });
+
+  it('notices the JSON file an extensionless require() finds appear', async (t) => {
+    const dir = tempDir(t);
+    const importer = "export const settings = require('./settings');";
+    writeFileSync(path.join(dir, 'a.cts'), importer);
+    const linter = new Linter({ cwd: dir });
+    const config = { ...lintConfig(dir), files: ['**/*.cts'] };
+    const lint = () =>
+      linter.verify(importer, config, path.join(dir, 'a.cts')).map((m) => m.messageId);
+
+    assert.deepEqual(lint(), ['unresolved']);
+    writeFileSync(path.join(dir, 'settings.json'), '{}');
+    await pastRefresh();
+    assert.deepEqual(lint(), []);
+  });
 });
 
 describe('a saved file that does not parse', () => {

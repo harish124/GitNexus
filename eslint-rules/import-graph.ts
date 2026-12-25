@@ -112,7 +112,9 @@ function cacheEntry(
     ...imports.edges.map((e) => e.target),
     ...imports.unresolvedSpecifiers
       .filter((s) => s !== scanner.COMPUTED_IMPORT)
-      .map((s) => path.posix.join(path.posix.dirname(file), s)),
+      .map((s) => path.posix.join(path.posix.dirname(file), s))
+      // An extensionless require() would find `<path>.json` once it exists.
+      .flatMap((target) => [target, `${target}.json`]),
   ]
     .filter((target) => target.endsWith('.json'))
     .map((target) => ({ target, exists: existsSync(path.join(root, target)) }));
