@@ -35,7 +35,10 @@ export function reportAtImports(context, graph, pairs) {
   for (const [key, report] of pairs) {
     reportsByKey.set(key, [...(reportsByKey.get(key) ?? []), report]);
   }
-  const emit = (where, { staticOnly, ...report }) => context.report({ ...where, ...report });
+  // A `silent` report takes its import without reporting it: a baseline-accepted one.
+  const emit = (where, { staticOnly, silent, ...report }) => {
+    if (!silent) context.report({ ...where, ...report });
+  };
   const reportAt = (node, key, kind) => {
     const left = [];
     const seen = new Set();
@@ -52,7 +55,7 @@ export function reportAtImports(context, graph, pairs) {
     else reportsByKey.delete(key);
   };
   // Only import specifiers: an ordinary string that looks like a path must not take the report.
-  const atSource = (source, kind, commonJs = false) => {
+  const atSource = (source, kind, commonJs) => {
     if (!source) return;
     const specifier = staticString(source);
     if (specifier === undefined) {
@@ -76,12 +79,13 @@ export function reportAtImports(context, graph, pairs) {
       ),
     ExportAllDeclaration: (node) => atSource(node.source, declarationKind(node.exportKind, [])),
     ImportExpression: (node) => atSource(node.source, 'deferred'),
-    // A literal `require('./x')`, which the scanner counts as a static import.
+    // A literal `require('./x')`: static at the top level, deferred inside a function, as the scanner reads it.
     CallExpression: (node) => {
       const [source] = node.arguments;
-      if (node.callee.type === 'Identifier' && node.callee.name === 'require' && source) {
-        if (staticString(source) !== undefined) atSource(source, 'static', true);
-      }
+      if (node.callee.type !== 'Identifier' || node.callee.name !== 'require' || !source) return;
+      if (staticString(source) === undefined) return;
+      const inFunction = context.sourceCode.getAncestors(node).some((n) => /Function/.test(n.type));
+      atSource(source, inFunction ? 'deferred' : 'static', true);
     },
     TSImportEqualsDeclaration: (node) => {
       if (node.moduleReference.type === 'TSExternalModuleReference') {

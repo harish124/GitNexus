@@ -5,6 +5,7 @@ import path from 'node:path';
 import { describe, it } from 'node:test';
 import tsParser from '@typescript-eslint/parser';
 import { Linter, RuleTester } from 'eslint';
+import { REFRESH_MS } from './import-graph.mjs';
 import { useImportGraphFixture } from './import-graph-fixture.mjs';
 import rule from './import-layer-boundary.mjs';
 
@@ -18,6 +19,14 @@ const options = [{ root }];
 const fixtureFile = (file) => path.join(root, file);
 const layer = (line) => ({ messageId: 'layer', line });
 const unresolved = (line) => ({ messageId: 'unresolved', line });
+/** A flat config running only this rule on `scanRoot`, plus any `extraRules`. */
+const lintConfig = (scanRoot, extraRules = {}) => ({
+  files: ['**/*.ts'],
+  languageOptions: { parser: tsParser },
+  plugins: { gitnexus: { rules: { 'import-layer-boundary': rule } } },
+  rules: { ...extraRules, 'gitnexus/import-layer-boundary': ['error', { root: scanRoot }] },
+});
+const pastRefresh = () => new Promise((resolve) => setTimeout(resolve, REFRESH_MS + 100));
 
 new RuleTester({ languageOptions: { parser: tsParser } }).run('import-layer-boundary', rule, {
   valid: [
@@ -82,11 +91,11 @@ new RuleTester({ languageOptions: { parser: tsParser } }).run('import-layer-boun
       errors: [layer(1)],
     },
     {
-      name: 'a new import in a neutral file core reaches, that leads on to server',
+      name: 'a new import in a neutral file core reaches, that leads on to server; not its import of core',
       filename: fixtureFile('utils/hop.ts'),
       code: "import '../core/inner.js';\nimport '../utils/far.js';",
       options,
-      errors: [layer(1), layer(2)],
+      errors: [layer(2)],
     },
     {
       name: 'an extensionless import in a .cts file, resolved as CommonJS, on the import',
@@ -121,7 +130,7 @@ new RuleTester({ languageOptions: { parser: tsParser } }).run('import-layer-boun
       filename: fixtureFile('cli/watch-backend.ts'),
       code: 'export const a = (n: string) => import(n);\nexport const b = (n: string) => import(n);',
       options,
-      errors: [unresolved(1)],
+      errors: [unresolved(2)],
     },
     {
       name: 'a computed import()',
@@ -141,12 +150,7 @@ describe('a long-running ESLint process', () => {
     mkdirSync(path.join(dir, 'core'));
     writeFileSync(path.join(dir, 'core', 'a.ts'), "import '../neutral/n.js';");
     const linter = new Linter({ cwd: dir });
-    const config = {
-      files: ['**/*.ts'],
-      languageOptions: { parser: tsParser },
-      plugins: { gitnexus: { rules: { 'import-layer-boundary': rule } } },
-      rules: { 'gitnexus/import-layer-boundary': ['error', { root: dir }] },
-    };
+    const config = lintConfig(dir);
     const lint = () =>
       linter
         .verify("import '../neutral/n.js';", config, path.join(dir, 'core', 'a.ts'))
@@ -157,7 +161,7 @@ describe('a long-running ESLint process', () => {
     mkdirSync(path.join(dir, 'cli'));
     writeFileSync(path.join(dir, 'neutral', 'n.ts'), "import '../cli/c.js';");
     writeFileSync(path.join(dir, 'cli', 'c.ts'), '');
-    await new Promise((resolve) => setTimeout(resolve, 2100)); // past REFRESH_MS
+    await pastRefresh();
     assert.deepEqual(lint(), ['layer']);
   });
 });
@@ -169,12 +173,7 @@ describe('a checkout opened through a symlink', () => {
     t.after(() => rmSync(link, { force: true }));
     const messages = new Linter({ cwd: link }).verify(
       "import '../neutral/bridge.mjs';",
-      {
-        files: ['**/*.ts'],
-        languageOptions: { parser: tsParser },
-        plugins: { gitnexus: { rules: { 'import-layer-boundary': rule } } },
-        rules: { 'gitnexus/import-layer-boundary': ['error', { root }] },
-      },
+      lintConfig(root),
       path.join(link, 'core', 'entry.ts'),
     );
     assert.deepEqual(
@@ -192,15 +191,9 @@ describe('a long-running ESLint process, JSON imports', () => {
     writeFileSync(path.join(dir, 'a.ts'), importer);
     writeFileSync(path.join(dir, 'table.json'), '{}');
     const linter = new Linter({ cwd: dir });
-    const config = {
-      files: ['**/*.ts'],
-      languageOptions: { parser: tsParser },
-      plugins: { gitnexus: { rules: { 'import-layer-boundary': rule } } },
-      rules: { 'gitnexus/import-layer-boundary': ['error', { root: dir }] },
-    };
+    const config = lintConfig(dir);
     const lint = () =>
       linter.verify(importer, config, path.join(dir, 'a.ts')).map((m) => m.messageId);
-    const pastRefresh = () => new Promise((resolve) => setTimeout(resolve, 2100));
 
     assert.deepEqual(lint(), []);
     rmSync(path.join(dir, 'table.json'));
@@ -219,16 +212,21 @@ describe('a saved file that does not parse', () => {
     writeFileSync(path.join(dir, 'broken.ts'), 'export function pending(');
     writeFileSync(path.join(dir, 'ok.ts'), 'debugger;');
     const linter = new Linter({ cwd: dir });
-    const config = {
-      files: ['**/*.ts'],
-      languageOptions: { parser: tsParser },
-      plugins: { gitnexus: { rules: { 'import-layer-boundary': rule } } },
-      rules: { 'no-debugger': 'error', 'gitnexus/import-layer-boundary': ['error', { root: dir }] },
-    };
+    const config = lintConfig(dir, { 'no-debugger': 'error' });
     const lint = (file, code) =>
       linter.verify(code, config, path.join(dir, file)).map((m) => m.ruleId);
 
     assert.deepEqual(lint('ok.ts', 'debugger;'), ['no-debugger']);
+    // Paths through the broken file are unchecked, so the file importing it hears about it.
+    assert.deepEqual(
+      linter
+        .verify("debugger;\nimport './broken.js';", config, path.join(dir, 'ok.ts'))
+        .map((m) => [m.ruleId, m.messageId, m.line]),
+      [
+        ['no-debugger', 'unexpected', 1],
+        ['gitnexus/import-layer-boundary', 'unparsed', 2],
+      ],
+    );
     assert.deepEqual(lint('broken.ts', 'export function pending() {}'), []);
   });
 });

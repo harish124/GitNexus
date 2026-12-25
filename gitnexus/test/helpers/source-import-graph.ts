@@ -22,11 +22,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import * as t from '@babel/types';
 import { findImportCycles } from '../../src/core/graph/import-cycles.js';
-import {
-  collectDescendants,
-  parseTypeScript,
-  staticStringValue,
-} from './parse-typescript-source.js';
+import { forEachChild, parseTypeScript, staticStringValue } from './parse-typescript-source.js';
 
 export type ImportKind = 'static' | 'deferred' | 'type-only';
 
@@ -66,7 +62,7 @@ const TS_SUFFIXES_BY_JS_EXTENSION: Record<string, readonly string[]> = {
 /** What CommonJS resolution also tries for a path with no JS extension, in its order. */
 const COMMONJS_SUFFIXES = ['.ts', '.tsx', '.d.ts', '/index.ts', '/index.tsx', '/index.d.ts'];
 /** A file whose imports TypeScript resolves by CommonJS rules (the package is `type: module`). */
-export const isCommonJsFile = (file: string): boolean => file.endsWith('.cts');
+const isCommonJsFile = (file: string): boolean => file.endsWith('.cts');
 
 export function listSourceFiles(root: string, dir = root): string[] {
   const files: string[] = [];
@@ -98,7 +94,8 @@ function isTypeOnly(
   return specifiers.length > 0 && specifiers.every(isTypeSpecifier);
 }
 
-function rawImportOf(node: t.Node): RawImport | undefined {
+/** `inFunction`: the node runs only when an enclosing function is called. */
+function rawImportOf(node: t.Node, inFunction: boolean): RawImport | undefined {
   if (t.isImportDeclaration(node)) {
     const typeOnly = isTypeOnly(
       node.importKind,
@@ -124,10 +121,12 @@ function rawImportOf(node: t.Node): RawImport | undefined {
   if (t.isImportExpression(node)) {
     return { specifier: staticStringValue(node.source) ?? COMPUTED_IMPORT, kind: 'deferred' };
   }
-  // `require('./x')` loads its target as it runs, so it orders initialization like a static import.
+  // `require('./x')` loads its target as it runs: at the top level that orders
+  // initialization like a static import; inside a function it runs later, like `import()`.
   if (t.isCallExpression(node) && t.isIdentifier(node.callee, { name: 'require' })) {
     const specifier = node.arguments[0] && staticStringValue(node.arguments[0]);
-    if (specifier !== undefined) return { specifier, kind: 'static', commonJs: true };
+    const kind = inFunction ? 'deferred' : 'static';
+    if (specifier !== undefined) return { specifier, kind, commonJs: true };
   }
   return undefined;
 }
@@ -164,40 +163,49 @@ export interface SourceImportScan {
   unresolved: string[];
 }
 
-/** One file's imports, read from `text`: its edges and what it cannot resolve. */
+/** Every import in a parsed file, in source order, with whether it sits inside a function. */
+function collectRawImports(node: t.Node, inFunction = false, out: RawImport[] = []): RawImport[] {
+  forEachChild(node, (child) => {
+    const raw = rawImportOf(child, inFunction);
+    if (raw) out.push(raw);
+    collectRawImports(child, inFunction || t.isFunction(child), out);
+  });
+  return out;
+}
+
+/**
+ * One file's imports, read from `text`: its edges, and the specifiers it
+ * cannot resolve. Throws Babel's SyntaxError when `text` does not parse.
+ */
 export function importsOfFile(
   root: string,
   file: string,
   text: string,
   sourceFiles: ReadonlySet<string>,
-): { edges: SourceImport[]; unresolved: string[] } {
+): { edges: SourceImport[]; unresolvedSpecifiers: string[] } {
   const edges = new Map<string, SourceImport>();
-  const unresolved: string[] = [];
-  for (const node of collectDescendants(parseTypeScript(file, text).ast)) {
-    const raw = rawImportOf(node);
-    if (!raw) continue;
+  const unresolvedSpecifiers: string[] = [];
+  for (const raw of collectRawImports(parseTypeScript(file, text).ast)) {
     // A computed target could be relative, so it cannot be vouched for either.
     if (raw.specifier === COMPUTED_IMPORT) {
-      unresolved.push(`${file}: ${raw.specifier}`);
+      unresolvedSpecifiers.push(raw.specifier);
       continue;
     }
     if (!raw.specifier.startsWith('.')) continue;
-    const target = resolveRelative(
-      root,
-      file,
-      raw.specifier,
-      sourceFiles,
-      raw.commonJs || isCommonJsFile(file),
-    );
+    const target = resolveRelative(root, file, raw.specifier, sourceFiles, raw.commonJs);
     if (!target) {
-      unresolved.push(`${file}: ${raw.specifier}`);
+      unresolvedSpecifiers.push(raw.specifier);
       continue;
     }
     const kind = DECLARATION_FILE.test(file) ? 'type-only' : raw.kind;
     edges.set(`${target}\0${kind}`, { source: file, target, kind });
   }
-  return { edges: [...edges.values()], unresolved };
+  return { edges: [...edges.values()], unresolvedSpecifiers };
 }
+
+/** One baseline line for an import the scan cannot follow: `importer: specifier`. */
+export const describeUnresolved = (file: string, specifier: string): string =>
+  `${file}: ${specifier}`;
 
 /** Every relative import under `root`, one edge per (file, target, kind). */
 export function scanSourceImports(root: string): SourceImportScan {
@@ -213,7 +221,7 @@ export function scanSourceImports(root: string): SourceImportScan {
       sourceFiles,
     );
     edges.push(...found.edges);
-    unresolved.push(...found.unresolved);
+    unresolved.push(...found.unresolvedSpecifiers.map((s) => describeUnresolved(file, s)));
   }
   return { files, edges, unresolved };
 }

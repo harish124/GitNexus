@@ -235,11 +235,17 @@ describe('scanSourceImports', () => {
       mkdirSync(path.join(dir, 'core'));
       mkdirSync(path.join(dir, 'server'));
       writeFileSync(path.join(dir, 'core', 'a.cts'), "const b = require('../server/b.cjs');");
-      writeFileSync(path.join(dir, 'server', 'b.cts'), "const a = require('../core/a.cjs');");
+      writeFileSync(
+        path.join(dir, 'server', 'b.cts'),
+        "const a = require('../core/a.cjs');\nexport const later = () => require('../core/late.cjs');",
+      );
+      writeFileSync(path.join(dir, 'core', 'late.cts'), '');
       const { edges: found } = scanSourceImports(dir);
+      // A require() inside a function runs later, like import().
       expect(found).toEqual([
         edge('core/a.cts', 'server/b.cts'),
         edge('server/b.cts', 'core/a.cts'),
+        edge('server/b.cts', 'core/late.cts', 'deferred'),
       ]);
       expect(findInitializationCycles(found).map(describeCycle)).toEqual([
         'core/a.cts > server/b.cts > core/a.cts',

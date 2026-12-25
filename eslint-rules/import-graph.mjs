@@ -17,7 +17,8 @@ import { fileURLToPath } from 'node:url';
 
 const gitnexusDir = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'gitnexus');
 const SOURCE_ROOT = path.join(gitnexusDir, 'src');
-const REFRESH_MS = 2000;
+/** How often, at most, files are re-checked on disk. */
+export const REFRESH_MS = 2000;
 
 // Loaded up front because rules are synchronous. A failed load only fails
 // when a rule runs, so linting other packages works without gitnexus installed.
@@ -58,24 +59,32 @@ const diskGraphs = new Map();
 
 function cacheEntry(root, file, text, mtimeMs, sourceFiles) {
   let imports;
+  let unparsed = false;
   try {
     imports = scanner.importsOfFile(root, file, text, sourceFiles);
-  } catch {
-    // A saved file that does not parse gets ESLint's own parse error when linted;
-    // it must not abort linting every other file.
-    imports = { edges: [], unresolved: [] };
+  } catch (error) {
+    // A saved file that does not parse must not abort linting every other file.
+    // It gets ESLint's parse error itself, and its importers an `unparsed` report.
+    if (error?.code !== 'BABEL_PARSER_SYNTAX_ERROR') throw error;
+    imports = { edges: [], unresolvedSpecifiers: [] };
+    unparsed = true;
   }
   const jsonPaths = [
     ...imports.edges.map((e) => e.target),
-    ...imports.unresolved.map((entry) =>
-      path.posix.join(path.posix.dirname(file), entry.slice(file.length + 2)),
-    ),
+    ...imports.unresolvedSpecifiers.map((s) => path.posix.join(path.posix.dirname(file), s)),
   ].filter((target) => target.endsWith('.json'));
-  return { mtimeMs, text, jsonPaths, jsonState: jsonState(root, jsonPaths), ...imports };
+  return {
+    mtimeMs,
+    text,
+    unparsed,
+    jsonPaths,
+    jsonPresence: jsonPresence(root, jsonPaths),
+    ...imports,
+  };
 }
 
-/** Which of a file's JSON imports exist: JSON files are not listed, so their adds and deletes show here. */
-const jsonState = (root, jsonPaths) =>
+/** Which of a file's JSON imports exist, e.g. `'10'`: JSON files are not listed, so their adds and deletes show here. */
+const jsonPresence = (root, jsonPaths) =>
   jsonPaths.map((target) => (existsSync(path.join(root, target)) ? 1 : 0)).join('');
 
 function refreshFromDisk(graph, root) {
@@ -90,7 +99,10 @@ function refreshFromDisk(graph, root) {
     const full = path.join(root, file);
     const { mtimeMs } = statSync(full);
     const cached = graph.byFile.get(file);
-    if (cached?.mtimeMs === mtimeMs && cached.jsonState === jsonState(root, cached.jsonPaths)) {
+    if (
+      cached?.mtimeMs === mtimeMs &&
+      cached.jsonPresence === jsonPresence(root, cached.jsonPaths)
+    ) {
       continue;
     }
     graph.byFile.set(
@@ -120,9 +132,12 @@ function analyse(edges) {
   for (const { source, target } of edges) {
     outgoing.set(source, [...(outgoing.get(source) ?? []), target]);
   }
+  const lowerFiles = [...outgoing.keys()].filter((f) => inLayer(f, [baseline.LOWER_LAYER]));
   return {
     edges,
     outgoing,
+    // Every file a path out of the lower layer can pass through.
+    fromLower: reachableBelowUpper(outgoing, lowerFiles),
     layer: scanner
       .findLayerViolations(edges, baseline.LOWER_LAYER, baseline.UPPER_LAYERS)
       .filter((e) => !acceptedEdges.has(scanner.describeEdge(e))),
@@ -135,11 +150,11 @@ function analyse(edges) {
 const inLayer = (file, layers) => layers.includes(scanner.layerOf(file));
 
 /** Files reachable from `from` without entering an upper layer, `from` included. */
-function reachableBelowUpper(analysis, from) {
+function reachableBelowUpper(outgoing, from) {
   const reached = new Set(from);
   const queue = [...reached];
   for (const current of queue) {
-    for (const next of analysis.outgoing.get(current) ?? []) {
+    for (const next of outgoing.get(current) ?? []) {
       if (reached.has(next) || inLayer(next, baseline.UPPER_LAYERS)) continue;
       reached.add(next);
       queue.push(next);
@@ -149,24 +164,19 @@ function reachableBelowUpper(analysis, from) {
 }
 
 /**
- * For a file on a path out of the lower layer: each of its imports that leads,
- * without entering an upper layer, to a new layer violation. Flags every hop
- * of the path, not only the last; a lower-to-lower import is left to the
- * lower-layer file it reaches.
+ * For a file on a path out of the lower layer: each of its imports that leaves
+ * for a neutral folder and leads, without entering an upper layer, to a new
+ * layer violation. Flags every hop of the path; an import into the lower
+ * layer is left to the lower-layer file it reaches.
  */
 function hopsToViolations(analysis, file) {
   const { LOWER_LAYER, UPPER_LAYERS } = baseline;
-  if (analysis.layer.length === 0 || inLayer(file, UPPER_LAYERS)) return [];
-  const inLower = inLayer(file, [LOWER_LAYER]);
-  analysis.fromLower ??= reachableBelowUpper(
-    analysis,
-    [...analysis.outgoing.keys()].filter((f) => inLayer(f, [LOWER_LAYER])),
-  );
-  if (!analysis.fromLower.has(file)) return [];
+  if (analysis.layer.length === 0 || !analysis.fromLower.has(file)) return [];
+  if (inLayer(file, UPPER_LAYERS)) return [];
   const hops = [];
   for (const start of new Set(analysis.outgoing.get(file) ?? [])) {
-    if (inLayer(start, UPPER_LAYERS) || (inLower && inLayer(start, [LOWER_LAYER]))) continue;
-    const reached = reachableBelowUpper(analysis, [start]);
+    if (inLayer(start, [LOWER_LAYER, ...UPPER_LAYERS])) continue;
+    const reached = reachableBelowUpper(analysis.outgoing, [start]);
     for (const violation of analysis.layer) {
       if (reached.has(violation.source)) hops.push([start, violation]);
     }
@@ -176,8 +186,8 @@ function hopsToViolations(analysis, file) {
 
 /**
  * What the two rules report in the linted file, from its live text:
- * `layer` and `cycles` are `[imported file, message data]` pairs, `unresolved`
- * is `[specifier, message data]` pairs, and `resolve` maps a specifier written
+ * `layer`, `cycles` and `unparsed` are `[imported file, message data]` pairs,
+ * `unresolved` is `[specifier, message data, accepted by the baseline]`, and `resolve` maps a specifier written
  * in the file to the file it imports, or to itself when it resolves to none.
  * Undefined when the file is outside the scanned tree.
  */
@@ -211,31 +221,34 @@ export function importGraphFor(context) {
       { edge: scanner.describeEdge(e) },
     ]),
   ];
-  // Neither check can follow these, so they hide violations; entries read `file: specifier`.
-  // Counted, as the Vitest gate does: one baseline line excuses one import.
+  // Neither check can follow these, so they hide violations. Counted, as the
+  // Vitest gate does: one baseline line excuses one import, the first in the file.
   const accepted = [...baseline.BASELINE_COMPUTED_IMPORTS];
-  const unresolved = own.unresolved
-    .filter((entry) => {
-      const index = accepted.indexOf(entry);
-      if (index !== -1) accepted.splice(index, 1);
-      return index === -1;
-    })
-    .map((entry) => entry.slice(file.length + 2))
-    .map((specifier) => [specifier, { specifier }]);
+  const unresolved = own.unresolvedSpecifiers.map((specifier) => {
+    const index = accepted.indexOf(scanner.describeUnresolved(file, specifier));
+    if (index !== -1) accepted.splice(index, 1);
+    return [specifier, { specifier }, index !== -1];
+  });
+  // Paths through a saved file that does not parse are unchecked: say so where it is imported.
+  const unparsed = [...new Set(own.edges.map((e) => e.target))]
+    .filter((target) => graph.byFile.get(target)?.unparsed)
+    .map((target) => [target, { file: target }]);
   // A cycle's files repeat the first last, so this file's hop is the import of the next one.
   const cycles = analysis.cycles.flatMap((files) => {
     const index = files.indexOf(file);
     return index === -1 ? [] : [[files[index + 1], { cycle: scanner.describeCycle(files) }]];
   });
   // An import that resolves to nothing is keyed by its own specifier, as `unresolved` is.
-  // `commonJs`: an `import x = require()`, resolved by CommonJS rules in any file.
+  // `commonJs`: `import x = require()` or `require()`, resolved by CommonJS rules in any file.
   const resolve = (specifier, commonJs) =>
-    scanner.resolveRelative(
-      root,
-      file,
-      specifier,
-      graph.sourceFiles,
-      commonJs || scanner.isCommonJsFile(file),
-    ) ?? specifier;
-  return { file, layer, cycles, unresolved, resolve, computedImport: scanner.COMPUTED_IMPORT };
+    scanner.resolveRelative(root, file, specifier, graph.sourceFiles, commonJs) ?? specifier;
+  return {
+    file,
+    layer,
+    cycles,
+    unresolved,
+    unparsed,
+    resolve,
+    computedImport: scanner.COMPUTED_IMPORT,
+  };
 }

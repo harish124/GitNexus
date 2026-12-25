@@ -4,7 +4,8 @@
  * Every import kind counts: static, `import type` and `import()`.
  * An indirect path is flagged on each of its imports, from the one that
  * leaves `core` to the last hop. Also flags relative or computed imports the scan cannot
- * follow, since both boundary rules are blind to them.
+ * follow, since both boundary rules are blind to them, and imports of a saved
+ * file that does not parse.
  * Layers and baseline: gitnexus/test/helpers/import-boundary-baseline.ts.
  */
 import { importGraphFor, rootOption } from './import-graph.mjs';
@@ -19,6 +20,8 @@ export default {
       layer: '{{edge}}: core must not reach cli, mcp or server. Move the shared code into core.',
       unresolved:
         'Import boundaries cannot follow {{specifier}}. Use a literal relative path to an existing file, e.g. ./x.js.',
+      unparsed:
+        '{{file}} does not parse, so import boundaries cannot check paths through it. Fix its syntax.',
     },
   },
   create(context) {
@@ -26,10 +29,11 @@ export default {
     if (!graph) return {};
     const pairs = [
       ...graph.layer.map(([target, data]) => [target, { messageId: 'layer', data }]),
-      ...graph.unresolved.map(([specifier, data]) => [
-        specifier,
-        { messageId: 'unresolved', data },
-      ]),
+      // Accepted ones first, so they take the first matching imports and the extra one is flagged.
+      ...graph.unresolved
+        .toSorted((a, b) => Number(b[2]) - Number(a[2]))
+        .map(([specifier, data, silent]) => [specifier, { messageId: 'unresolved', data, silent }]),
+      ...graph.unparsed.map(([target, data]) => [target, { messageId: 'unparsed', data }]),
     ];
     return pairs.length === 0 ? {} : reportAtImports(context, graph, pairs);
   },
