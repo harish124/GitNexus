@@ -183,7 +183,7 @@ function hopsToViolations(analysis, file) {
  * (a direct `layer` one adds the edge's import kind),
  * `unresolved` is `{ specifier, accepted }` with `accepted` by the baseline, and `resolve` maps a specifier written
  * in the file to the file it imports, or to itself when it resolves to none.
- * Undefined when the file is outside the scanned tree.
+ * Undefined when the file is outside the scanned tree, or a declaration file tsc skips.
  */
 export function importGraphFor(context) {
   if (loadError) throw loadError;
@@ -193,6 +193,8 @@ export function importGraphFor(context) {
     return undefined;
   }
   const graph = diskGraph(root);
+  // tsc skips a declaration file beside its implementation, and so does the scanner.
+  if (scanner.isShadowedDeclaration(file, graph.sourceFiles)) return undefined;
   const text = context.sourceCode.text;
 
   let analysis;

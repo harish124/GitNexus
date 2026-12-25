@@ -140,6 +140,25 @@ const CASES = [
     },
     expect: ['a.ts:1 cycle', 'b.ts:1 cycle'],
   },
+  {
+    name: 'an import() awaited at the top level through Promise.all closes a cycle',
+    from: `${PR}5055187597`,
+    files: {
+      'a.ts': "await Promise.all([import('./b.js')]);",
+      'b.ts': "import './a.js';",
+    },
+    expect: ['a.ts:1 cycle', 'b.ts:1 cycle'],
+  },
+  {
+    name: 'a .d.ts beside its .ts is skipped, as tsc and the scanner skip it',
+    from: `${PR}5055187604`,
+    files: {
+      'core/foo.ts': 'export const x = 1;',
+      'core/foo.d.ts': "export type { B } from '../server/b.js';",
+      'server/b.ts': 'export type B = {};',
+    },
+    expect: [],
+  },
 ];
 
 const config = (root) => ({

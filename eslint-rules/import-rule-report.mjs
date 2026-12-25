@@ -91,11 +91,11 @@ export function reportAtImports(context, graph, pairs) {
         declarationKind(node.exportKind, node.specifiers, (s) => s.exportKind === 'type'),
       ),
     ExportAllDeclaration: (node) => atSource(node.source, declarationKind(node.exportKind, [])),
-    // ESM resolution even in a .cts file. Awaited at load time it orders initialization, as the scanner reads it.
+    // ESM resolution even in a .cts file. Inside an `await` at load time it orders initialization, as the scanner reads it.
     ImportExpression: (node) => {
+      const ancestors = context.sourceCode.getAncestors(node);
       const atLoad =
-        node.parent.type === 'AwaitExpression' &&
-        !context.sourceCode.getAncestors(node).some(runsLater);
+        ancestors.some((a) => a.type === 'AwaitExpression') && !ancestors.some(runsLater);
       atSource(node.source, atLoad ? 'static' : 'deferred', false);
     },
     // A literal `require('./x')`: static at the top level, deferred inside a function, as the scanner reads it.

@@ -5,7 +5,7 @@
  * `analyze` run, so it cannot gate CI. This scans the sources with the same
  * parse-only Babel helper the other boundary tests use, and classifies each
  * edge the way `edge-reasons.ts` does: `type-only` edges are erased at
- * compile time and `deferred` ones (`import()` not awaited at the top level) run after module
+ * compile time and `deferred` ones (`import()` not inside a top-level `await`) run after module
  * initialization, so only `static` edges can force initialization order.
  *
  * shortcut: not modelled are a computed `require(x)`, a require under another
@@ -14,6 +14,13 @@
  * `new URL('./x.js', import.meta.url)`. None of these reach a relative file
  * today, and the `new URL` launches in `core` start files in `core` or
  * scripts outside `src`; extend here if that changes.
+ * An `import()` counts as `static` when it sits anywhere inside a top-level
+ * `await` operand, without following the promise: `const p = import('./x');
+ * await p;`, `for await` over one and one inside a `new Promise` executor stay
+ * `deferred`, and `await f(import('./x'))` is `static` even if `f` ignores it.
+ * An async function called on the spot counts as load time, so an `await
+ * import()` inside one is `static` though nothing waits for it. Follow the
+ * promise and the call if a real cycle hides behind either.
  *
  * Not test-only: the ESLint rules in eslint-rules/import-graph.mjs load this
  * file and import-boundary-baseline.ts, so lint and Vitest share one scanner.
@@ -67,6 +74,13 @@ const COMMONJS_SUFFIXES = ['.ts', '.tsx', '.d.ts', '/index.ts', '/index.tsx', '/
 /** A file whose imports TypeScript resolves by CommonJS rules (the package is `type: module`). */
 const isCommonJsFile = (file: string): boolean => file.endsWith('.cts');
 
+/** A declaration file tsc skips because its implementation sits beside it in `listed`. */
+export const isShadowedDeclaration = (file: string, listed: ReadonlySet<string>): boolean =>
+  DECLARATION_FILE.test(file) &&
+  [file.replace(/\.d\.([mc]?)ts$/, '.$1ts'), file.replace(/\.d\.ts$/, '.tsx')].some(
+    (twin) => twin !== file && listed.has(twin),
+  );
+
 export function listSourceFiles(root: string, dir = root): string[] {
   const files: string[] = [];
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -77,14 +91,8 @@ export function listSourceFiles(root: string, dir = root): string[] {
       files.push(path.relative(root, full).split(path.sep).join('/'));
     }
   }
-  // tsc skips a declaration file whose implementation sits beside it.
   const listed = new Set(files);
-  const shadowed = (file: string) =>
-    DECLARATION_FILE.test(file) &&
-    [file.replace(/\.d\.([mc]?)ts$/, '.$1ts'), file.replace(/\.d\.ts$/, '.tsx')].some(
-      (twin) => twin !== file && listed.has(twin),
-    );
-  return files.filter((file) => !shadowed(file)).sort();
+  return files.filter((file) => !isShadowedDeclaration(file, listed)).sort();
 }
 
 /** `import type {…}`, or a braced list whose every specifier is `type`. */
@@ -99,9 +107,9 @@ function isTypeOnly(
 
 /**
  * `inFunction`: the node runs only when an enclosing function is called.
- * `parent`: the node holding it.
+ * `awaited`: the node sits inside an `await` operand, e.g. `await Promise.all([import(…)])`.
  */
-function rawImportOf(node: t.Node, inFunction: boolean, parent: t.Node): RawImport | undefined {
+function rawImportOf(node: t.Node, inFunction: boolean, awaited: boolean): RawImport | undefined {
   if (t.isImportDeclaration(node)) {
     const typeOnly = isTypeOnly(
       node.importKind,
@@ -127,7 +135,7 @@ function rawImportOf(node: t.Node, inFunction: boolean, parent: t.Node): RawImpo
   if (t.isImportExpression(node)) {
     const specifier = staticStringValue(node.source) ?? COMPUTED_IMPORT;
     // A top-level `await import()` holds this module's initialization until the target finishes.
-    const atLoad = !inFunction && t.isAwaitExpression(parent);
+    const atLoad = !inFunction && awaited;
     return { specifier, kind: atLoad ? 'static' : 'deferred', commonJs: false };
   }
   // `require('./x')` loads its target as it runs: at the top level that orders
@@ -177,14 +185,19 @@ export interface SourceImportScan {
  * a function that runs later. An immediately called function runs at load
  * time, so it does not count. Same test as `runsLater` in eslint-rules/import-rule-report.mjs.
  */
-function collectRawImports(node: t.Node, inFunction = false, out: RawImport[] = []): RawImport[] {
+function collectRawImports(
+  node: t.Node,
+  inFunction = false,
+  out: RawImport[] = [],
+  awaited = false,
+): RawImport[] {
   forEachChild(node, (child) => {
-    const raw = rawImportOf(child, inFunction, node);
+    const raw = rawImportOf(child, inFunction, awaited);
     if (raw) out.push(raw);
     const calledOnTheSpot =
       (t.isCallExpression(node) || t.isOptionalCallExpression(node)) && node.callee === child;
     const runsLater = t.isFunction(child) && !calledOnTheSpot;
-    collectRawImports(child, inFunction || runsLater, out);
+    collectRawImports(child, inFunction || runsLater, out, awaited || t.isAwaitExpression(child));
   });
   return out;
 }
