@@ -69,23 +69,19 @@ function cacheEntry(root, file, text, mtimeMs, sourceFiles) {
     imports = { edges: [], unresolvedSpecifiers: [] };
     unparsed = true;
   }
-  const jsonPaths = [
+  // JSON files are not listed, so their adds and deletes show only here.
+  const jsonImports = [
     ...imports.edges.map((e) => e.target),
     ...imports.unresolvedSpecifiers.map((s) => path.posix.join(path.posix.dirname(file), s)),
-  ].filter((target) => target.endsWith('.json'));
-  return {
-    mtimeMs,
-    text,
-    unparsed,
-    jsonPaths,
-    jsonPresence: jsonPresence(root, jsonPaths),
-    ...imports,
-  };
+  ]
+    .filter((target) => target.endsWith('.json'))
+    .map((target) => ({ target, exists: existsSync(path.join(root, target)) }));
+  return { mtimeMs, text, unparsed, jsonImports, ...imports };
 }
 
-/** Which of a file's JSON imports exist, e.g. `'10'`: JSON files are not listed, so their adds and deletes show here. */
-const jsonPresence = (root, jsonPaths) =>
-  jsonPaths.map((target) => (existsSync(path.join(root, target)) ? 1 : 0)).join('');
+/** Whether a JSON file a cached entry imports was added or deleted since it was read. */
+const jsonImportsChanged = (root, entry) =>
+  entry.jsonImports.some(({ target, exists }) => existsSync(path.join(root, target)) !== exists);
 
 function refreshFromDisk(graph, root) {
   const files = scanner.listSourceFiles(root);
@@ -99,12 +95,7 @@ function refreshFromDisk(graph, root) {
     const full = path.join(root, file);
     const { mtimeMs } = statSync(full);
     const cached = graph.byFile.get(file);
-    if (
-      cached?.mtimeMs === mtimeMs &&
-      cached.jsonPresence === jsonPresence(root, cached.jsonPaths)
-    ) {
-      continue;
-    }
+    if (cached?.mtimeMs === mtimeMs && !jsonImportsChanged(root, cached)) continue;
     graph.byFile.set(
       file,
       cacheEntry(root, file, readFileSync(full, 'utf8'), mtimeMs, graph.sourceFiles),
@@ -187,7 +178,7 @@ function hopsToViolations(analysis, file) {
 /**
  * What the two rules report in the linted file, from its live text:
  * `layer`, `cycles` and `unparsed` are `[imported file, message data]` pairs,
- * `unresolved` is `[specifier, message data, accepted by the baseline]`, and `resolve` maps a specifier written
+ * `unresolved` is `{ specifier, accepted }` with `accepted` by the baseline, and `resolve` maps a specifier written
  * in the file to the file it imports, or to itself when it resolves to none.
  * Undefined when the file is outside the scanned tree.
  */
@@ -227,7 +218,7 @@ export function importGraphFor(context) {
   const unresolved = own.unresolvedSpecifiers.map((specifier) => {
     const index = accepted.indexOf(scanner.describeUnresolved(file, specifier));
     if (index !== -1) accepted.splice(index, 1);
-    return [specifier, { specifier }, index !== -1];
+    return { specifier, accepted: index !== -1 };
   });
   // Paths through a saved file that does not parse are unchecked: say so where it is imported.
   const unparsed = [...new Set(own.edges.map((e) => e.target))]

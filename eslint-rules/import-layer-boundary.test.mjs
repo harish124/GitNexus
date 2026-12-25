@@ -26,6 +26,12 @@ const lintConfig = (scanRoot, extraRules = {}) => ({
   plugins: { gitnexus: { rules: { 'import-layer-boundary': rule } } },
   rules: { ...extraRules, 'gitnexus/import-layer-boundary': ['error', { root: scanRoot }] },
 });
+/** A new temp dir, in its long canonical form, deleted after test `t`. */
+const tempDir = (t) => {
+  const dir = realpathSync.native(mkdtempSync(path.join(os.tmpdir(), 'import-rules-')));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  return dir;
+};
 const pastRefresh = () => new Promise((resolve) => setTimeout(resolve, REFRESH_MS + 100));
 
 new RuleTester({ languageOptions: { parser: tsParser } }).run('import-layer-boundary', rule, {
@@ -112,6 +118,13 @@ new RuleTester({ languageOptions: { parser: tsParser } }).run('import-layer-boun
       errors: [layer(3)],
     },
     {
+      name: 'an extensionless import() in a .cts file: still ESM, so unresolved, on the import',
+      filename: fixtureFile('core/legacy.cts'),
+      code: "export {};\nexport const run = () => import('../cli/run');",
+      options,
+      errors: [unresolved(2)],
+    },
+    {
       name: 'an extensionless import the scan cannot follow',
       filename: fixtureFile('core/entry.ts'),
       code: "import { x } from '../server/x';",
@@ -145,8 +158,7 @@ new RuleTester({ languageOptions: { parser: tsParser } }).run('import-layer-boun
 describe('a long-running ESLint process', () => {
   it('re-resolves unchanged files when a file is added', async (t) => {
     // An editor keeps one process; a new file can change what an unchanged import resolves to.
-    const dir = realpathSync.native(mkdtempSync(path.join(os.tmpdir(), 'import-rules-')));
-    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const dir = tempDir(t);
     mkdirSync(path.join(dir, 'core'));
     writeFileSync(path.join(dir, 'core', 'a.ts'), "import '../neutral/n.js';");
     const linter = new Linter({ cwd: dir });
@@ -168,9 +180,8 @@ describe('a long-running ESLint process', () => {
 
 describe('a checkout opened through a symlink', () => {
   it('reports what the real path reports', (t) => {
-    const link = path.join(os.tmpdir(), `import-rules-link-${process.pid}`);
+    const link = path.join(tempDir(t), 'checkout');
     symlinkSync(root, link, 'dir');
-    t.after(() => rmSync(link, { force: true }));
     const messages = new Linter({ cwd: link }).verify(
       "import '../neutral/bridge.mjs';",
       lintConfig(root),
@@ -185,8 +196,7 @@ describe('a checkout opened through a symlink', () => {
 
 describe('a long-running ESLint process, JSON imports', () => {
   it('notices a JSON file deleted and restored under an unchanged importer', async (t) => {
-    const dir = realpathSync.native(mkdtempSync(path.join(os.tmpdir(), 'import-rules-')));
-    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const dir = tempDir(t);
     const importer = "import table from './table.json' with { type: 'json' };";
     writeFileSync(path.join(dir, 'a.ts'), importer);
     writeFileSync(path.join(dir, 'table.json'), '{}');
@@ -207,8 +217,7 @@ describe('a long-running ESLint process, JSON imports', () => {
 
 describe('a saved file that does not parse', () => {
   it('leaves other files linted, and its own unsaved fix is used', (t) => {
-    const dir = realpathSync.native(mkdtempSync(path.join(os.tmpdir(), 'import-rules-')));
-    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const dir = tempDir(t);
     writeFileSync(path.join(dir, 'broken.ts'), 'export function pending(');
     writeFileSync(path.join(dir, 'ok.ts'), 'debugger;');
     const linter = new Linter({ cwd: dir });

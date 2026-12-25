@@ -31,8 +31,11 @@ export default {
       ...graph.layer.map(([target, data]) => [target, { messageId: 'layer', data }]),
       // Accepted ones first, so they take the first matching imports and the extra one is flagged.
       ...graph.unresolved
-        .toSorted((a, b) => Number(b[2]) - Number(a[2]))
-        .map(([specifier, data, silent]) => [specifier, { messageId: 'unresolved', data, silent }]),
+        .toSorted((a, b) => Number(b.accepted) - Number(a.accepted))
+        .map(({ specifier, accepted }) => [
+          specifier,
+          { messageId: 'unresolved', data: { specifier }, silent: accepted },
+        ]),
       ...graph.unparsed.map(([target, data]) => [target, { messageId: 'unparsed', data }]),
     ];
     return pairs.length === 0 ? {} : reportAtImports(context, graph, pairs);

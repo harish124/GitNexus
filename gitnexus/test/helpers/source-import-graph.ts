@@ -40,7 +40,10 @@ export const COMPUTED_IMPORT = '<computed import()>';
 interface RawImport {
   specifier: string;
   kind: ImportKind;
-  /** Resolved by CommonJS rules whatever the file's mode: `import x = require()`. */
+  /**
+   * Resolution rules when they do not follow the file's mode: CommonJS for
+   * `import x = require()` and `require()`, ESM for `import()`.
+   */
   commonJs?: boolean;
 }
 
@@ -119,7 +122,8 @@ function rawImportOf(node: t.Node, inFunction: boolean): RawImport | undefined {
   }
   if (t.isTSImportType(node)) return { specifier: node.source.value, kind: 'type-only' };
   if (t.isImportExpression(node)) {
-    return { specifier: staticStringValue(node.source) ?? COMPUTED_IMPORT, kind: 'deferred' };
+    const specifier = staticStringValue(node.source) ?? COMPUTED_IMPORT;
+    return { specifier, kind: 'deferred', commonJs: false };
   }
   // `require('./x')` loads its target as it runs: at the top level that orders
   // initialization like a static import; inside a function it runs later, like `import()`.
@@ -163,12 +167,17 @@ export interface SourceImportScan {
   unresolved: string[];
 }
 
-/** Every import in a parsed file, in source order, with whether it sits inside a function. */
+/**
+ * Every import in a parsed file, in source order, with whether it sits inside
+ * a function that runs later. An immediately called function runs at load
+ * time, so it does not count. Same test as `runsLater` in eslint-rules/import-rule-report.mjs.
+ */
 function collectRawImports(node: t.Node, inFunction = false, out: RawImport[] = []): RawImport[] {
   forEachChild(node, (child) => {
     const raw = rawImportOf(child, inFunction);
     if (raw) out.push(raw);
-    collectRawImports(child, inFunction || t.isFunction(child), out);
+    const runsLater = t.isFunction(child) && !(t.isCallExpression(node) && node.callee === child);
+    collectRawImports(child, inFunction || runsLater, out);
   });
   return out;
 }

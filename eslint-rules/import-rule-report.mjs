@@ -18,6 +18,14 @@ function staticString(node) {
   return undefined;
 }
 
+/**
+ * A function body that runs after module load: any function except one called
+ * on the spot. Same test as `collectRawImports` in the scanner.
+ */
+const runsLater = (node) =>
+  ['FunctionDeclaration', 'FunctionExpression', 'ArrowFunctionExpression'].includes(node.type) &&
+  !(node.parent?.type === 'CallExpression' && node.parent.callee === node);
+
 /** `import type`, or a braced list whose every specifier is a type, as the scanner reads it. */
 const typeOnly = (kind, specifiers, isType) =>
   kind === 'type' || (specifiers.length > 0 && specifiers.every(isType));
@@ -78,13 +86,14 @@ export function reportAtImports(context, graph, pairs) {
         declarationKind(node.exportKind, node.specifiers, (s) => s.exportKind === 'type'),
       ),
     ExportAllDeclaration: (node) => atSource(node.source, declarationKind(node.exportKind, [])),
-    ImportExpression: (node) => atSource(node.source, 'deferred'),
+    // ESM resolution even in a .cts file.
+    ImportExpression: (node) => atSource(node.source, 'deferred', false),
     // A literal `require('./x')`: static at the top level, deferred inside a function, as the scanner reads it.
     CallExpression: (node) => {
       const [source] = node.arguments;
       if (node.callee.type !== 'Identifier' || node.callee.name !== 'require' || !source) return;
       if (staticString(source) === undefined) return;
-      const inFunction = context.sourceCode.getAncestors(node).some((n) => /Function/.test(n.type));
+      const inFunction = context.sourceCode.getAncestors(node).some(runsLater);
       atSource(source, inFunction ? 'deferred' : 'static', true);
     },
     TSImportEqualsDeclaration: (node) => {

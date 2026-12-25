@@ -43,7 +43,11 @@ export function writeImportGraphFixture(): string {
     write('utils/far.ts', "import '../server/api.js';");
     write('server/api.ts', '');
     // CommonJS resolution takes extensionless paths: in a .cts file, and in `import x = require()`.
-    write('cjs/use.cts', "import type { B } from './types';");
+    // ...but `import()` stays an ESM import there, so its extensionless path does not resolve.
+    write(
+      'cjs/use.cts',
+      "import type { B } from './types';\nexport const later = () => import('./types');",
+    );
     write('cjs/types.ts', 'export type B = string;');
     write('bare.ts', 'export type Bare = string;');
     write('amb.d.ts', 'export type Amb = string;');
