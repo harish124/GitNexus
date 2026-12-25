@@ -179,7 +179,8 @@ function hopsToViolations(analysis, file) {
 
 /**
  * What the two rules report in the linted file, from its live text:
- * `layer`, `cycles` and `unparsed` are `[imported file, message data]` pairs,
+ * `layer`, `cycles` and `unparsed` are `[imported file, message data]` pairs
+ * (a direct `layer` one adds the edge's import kind),
  * `unresolved` is `{ specifier, accepted }` with `accepted` by the baseline, and `resolve` maps a specifier written
  * in the file to the file it imports, or to itself when it resolves to none.
  * Undefined when the file is outside the scanned tree.
@@ -208,7 +209,7 @@ export function importGraphFor(context) {
   const layer = [
     ...analysis.layer
       .filter((e) => e.source === file)
-      .map((e) => [e.target, { edge: scanner.describeEdge(e) }]),
+      .map((e) => [e.target, { edge: scanner.describeEdge(e) }, e.kind]),
     ...hopsToViolations(analysis, file).map(([start, e]) => [
       start,
       { edge: scanner.describeEdge(e) },

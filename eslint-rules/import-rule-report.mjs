@@ -26,17 +26,19 @@ const runsLater = (node) =>
   ['FunctionDeclaration', 'FunctionExpression', 'ArrowFunctionExpression'].includes(node.type) &&
   !(node.parent?.type === 'CallExpression' && node.parent.callee === node);
 
+const DECLARATION_FILE = /\.d\.[mc]?ts$/;
+
 /** `import type`, or a braced list whose every specifier is a type, as the scanner reads it. */
 const typeOnly = (kind, specifiers, isType) =>
   kind === 'type' || (specifiers.length > 0 && specifiers.every(isType));
 
 /**
- * Visitors reporting `{ messageId, data, staticOnly? }` for each
- * `[key, report]` pair on the import that `graph.resolve` maps to that key (an
- * imported file, or an unresolved specifier), and on a computed `import()` for
- * `graph.computedImport`. A `staticOnly` report skips type-only and `import()`
- * imports. Equal reports go one per matching import, in order; whatever is
- * left goes on the first line.
+ * Visitors reporting `{ messageId, data, kind?, perImport? }` for each
+ * `[key, report]` pair on every import that `graph.resolve` maps to that key
+ * (an imported file, or an unresolved specifier), and on a computed `import()`
+ * for `graph.computedImport`. A report with a `kind` goes only on imports of
+ * that kind. A `perImport` report takes one import: equal ones go one per
+ * matching import, in order. Whatever is left goes on the first line.
  */
 export function reportAtImports(context, graph, pairs) {
   const reportsByKey = new Map();
@@ -44,7 +46,7 @@ export function reportAtImports(context, graph, pairs) {
     reportsByKey.set(key, [...(reportsByKey.get(key) ?? []), report]);
   }
   // A `silent` report takes its import without reporting it: a baseline-accepted one.
-  const emit = (where, { staticOnly, silent, ...report }) => {
+  const emit = (where, { kind, perImport, silent, placed, ...report }) => {
     if (!silent) context.report({ ...where, ...report });
   };
   const reportAt = (node, key, kind) => {
@@ -52,12 +54,13 @@ export function reportAtImports(context, graph, pairs) {
     const seen = new Set();
     for (const report of reportsByKey.get(key) ?? []) {
       const id = JSON.stringify([report.messageId, report.data]);
-      if (seen.has(id) || (report.staticOnly && kind !== 'static')) {
+      if (seen.has(id) || (report.kind && report.kind !== kind)) {
         left.push(report);
-      } else {
-        seen.add(id);
-        emit({ node }, report);
+        continue;
       }
+      seen.add(id);
+      emit({ node }, report);
+      if (!report.perImport) left.push({ ...report, placed: true });
     }
     if (left.length > 0) reportsByKey.set(key, left);
     else reportsByKey.delete(key);
@@ -70,7 +73,9 @@ export function reportAtImports(context, graph, pairs) {
       reportAt(source, graph.computedImport, kind);
       return;
     }
-    if (specifier.startsWith('.')) reportAt(source, graph.resolve(specifier, commonJs), kind);
+    // A declaration file emits nothing, so the scanner reads all its imports as type-only.
+    const effective = DECLARATION_FILE.test(graph.file) ? 'type-only' : kind;
+    if (specifier.startsWith('.')) reportAt(source, graph.resolve(specifier, commonJs), effective);
   };
   const declarationKind = (kind, specifiers, isType) =>
     typeOnly(kind, specifiers, isType) ? 'type-only' : 'static';
@@ -86,8 +91,13 @@ export function reportAtImports(context, graph, pairs) {
         declarationKind(node.exportKind, node.specifiers, (s) => s.exportKind === 'type'),
       ),
     ExportAllDeclaration: (node) => atSource(node.source, declarationKind(node.exportKind, [])),
-    // ESM resolution even in a .cts file.
-    ImportExpression: (node) => atSource(node.source, 'deferred', false),
+    // ESM resolution even in a .cts file. Awaited at load time it orders initialization, as the scanner reads it.
+    ImportExpression: (node) => {
+      const atLoad =
+        node.parent.type === 'AwaitExpression' &&
+        !context.sourceCode.getAncestors(node).some(runsLater);
+      atSource(node.source, atLoad ? 'static' : 'deferred', false);
+    },
     // A literal `require('./x')`: static at the top level, deferred inside a function, as the scanner reads it.
     CallExpression: (node) => {
       const [source] = node.arguments;
@@ -105,7 +115,9 @@ export function reportAtImports(context, graph, pairs) {
     TSImportType: (node) => atSource(node.source ?? node.argument?.literal, 'type-only'),
     'Program:exit': () => {
       for (const reports of reportsByKey.values()) {
-        for (const report of reports) emit({ loc: { line: 1, column: 0 } }, report);
+        for (const report of reports) {
+          if (!report.placed) emit({ loc: { line: 1, column: 0 } }, report);
+        }
       }
     },
   };

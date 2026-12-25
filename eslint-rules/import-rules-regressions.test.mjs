@@ -111,6 +111,35 @@ const CASES = [
     },
     expect: ['core/a.ts:1 layer', 'neutral/one.ts:1 layer', 'neutral/two.ts:1 layer'],
   },
+  {
+    name: 'a type and a runtime import of one target: each report on its own import',
+    from: `${PR}5054828849`,
+    files: {
+      'core/a.ts': "import type { T } from '../server/p.js';\nimport { v } from '../server/p.js';",
+      'server/p.ts': 'export type T = 1;\nexport const v = 1;',
+    },
+    expect: ['core/a.ts:1 layer', 'core/a.ts:2 layer'],
+  },
+  {
+    name: 'two static imports of one target in a cycle: both flagged',
+    from: `${PR}5054828863`,
+    files: {
+      'a.ts': "import './b.js';\nexport * from './b.js';",
+      'b.ts': "import './a.js';",
+    },
+    expect: ['a.ts:1 cycle', 'a.ts:2 cycle', 'b.ts:1 cycle'],
+  },
+  {
+    name: 'a top-level await import() closes a cycle, one inside a function does not',
+    from: `${PR}5054828865`,
+    files: {
+      'a.ts': "await import('./b.js');",
+      'b.ts': "import './a.js';",
+      'c.ts': "export const f = async () => {\n  await import('./d.js');\n};",
+      'd.ts': "import './c.js';",
+    },
+    expect: ['a.ts:1 cycle', 'b.ts:1 cycle'],
+  },
 ];
 
 const config = (root) => ({
@@ -159,7 +188,7 @@ const SETUPS = {
     const dir = tempDir(t);
     writeTree(dir, files);
     const link = `${dir}-link`;
-    symlinkSync(dir, link, 'dir');
+    symlinkSync(dir, link, 'junction');
     // The config names the real path, as a repo config does; the editor opens the link.
     return lintTree(new Linter({ cwd: link }), link, files, { root: dir });
   },

@@ -181,7 +181,7 @@ describe('a long-running ESLint process', () => {
 describe('a checkout opened through a symlink', () => {
   it('reports what the real path reports', (t) => {
     const link = path.join(tempDir(t), 'checkout');
-    symlinkSync(root, link, 'dir');
+    symlinkSync(root, link, 'junction');
     const messages = new Linter({ cwd: link }).verify(
       "import '../neutral/bridge.mjs';",
       lintConfig(root),

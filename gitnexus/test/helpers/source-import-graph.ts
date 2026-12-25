@@ -5,7 +5,7 @@
  * `analyze` run, so it cannot gate CI. This scans the sources with the same
  * parse-only Babel helper the other boundary tests use, and classifies each
  * edge the way `edge-reasons.ts` does: `type-only` edges are erased at
- * compile time and `deferred` ones (`import()`) run after module
+ * compile time and `deferred` ones (`import()` not awaited at the top level) run after module
  * initialization, so only `static` edges can force initialization order.
  *
  * shortcut: not modelled are a computed `require(x)`, a require under another
@@ -97,8 +97,11 @@ function isTypeOnly(
   return specifiers.length > 0 && specifiers.every(isTypeSpecifier);
 }
 
-/** `inFunction`: the node runs only when an enclosing function is called. */
-function rawImportOf(node: t.Node, inFunction: boolean): RawImport | undefined {
+/**
+ * `inFunction`: the node runs only when an enclosing function is called.
+ * `parent`: the node holding it.
+ */
+function rawImportOf(node: t.Node, inFunction: boolean, parent: t.Node): RawImport | undefined {
   if (t.isImportDeclaration(node)) {
     const typeOnly = isTypeOnly(
       node.importKind,
@@ -123,7 +126,9 @@ function rawImportOf(node: t.Node, inFunction: boolean): RawImport | undefined {
   if (t.isTSImportType(node)) return { specifier: node.source.value, kind: 'type-only' };
   if (t.isImportExpression(node)) {
     const specifier = staticStringValue(node.source) ?? COMPUTED_IMPORT;
-    return { specifier, kind: 'deferred', commonJs: false };
+    // A top-level `await import()` holds this module's initialization until the target finishes.
+    const atLoad = !inFunction && t.isAwaitExpression(parent);
+    return { specifier, kind: atLoad ? 'static' : 'deferred', commonJs: false };
   }
   // `require('./x')` loads its target as it runs: at the top level that orders
   // initialization like a static import; inside a function it runs later, like `import()`.
@@ -174,7 +179,7 @@ export interface SourceImportScan {
  */
 function collectRawImports(node: t.Node, inFunction = false, out: RawImport[] = []): RawImport[] {
   forEachChild(node, (child) => {
-    const raw = rawImportOf(child, inFunction);
+    const raw = rawImportOf(child, inFunction, node);
     if (raw) out.push(raw);
     const calledOnTheSpot =
       (t.isCallExpression(node) || t.isOptionalCallExpression(node)) && node.callee === child;

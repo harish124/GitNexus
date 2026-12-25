@@ -28,13 +28,13 @@ export default {
     const graph = importGraphFor(context);
     if (!graph) return {};
     const pairs = [
-      ...graph.layer.map(([target, data]) => [target, { messageId: 'layer', data }]),
+      ...graph.layer.map(([target, data, kind]) => [target, { messageId: 'layer', data, kind }]),
       // Accepted ones first, so they take the first matching imports and the extra one is flagged.
       ...graph.unresolved
         .toSorted((a, b) => Number(b.accepted) - Number(a.accepted))
         .map(({ specifier, accepted }) => [
           specifier,
-          { messageId: 'unresolved', data: { specifier }, silent: accepted },
+          { messageId: 'unresolved', data: { specifier }, silent: accepted, perImport: true },
         ]),
       ...graph.unparsed.map(([target, data]) => [target, { messageId: 'unparsed', data }]),
     ];
