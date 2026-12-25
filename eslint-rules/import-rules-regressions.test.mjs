@@ -1,0 +1,191 @@
+/**
+ * Every bug a reviewer found in the import rules, kept as a data case, and run
+ * under setups that must not change the result: a symlinked checkout, a path
+ * with a space, an unrelated broken file, one warm process linting in another
+ * order. A new review repro becomes one more CASES entry, not a new test.
+ */
+import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { describe, it } from 'node:test';
+import tsParser from '@typescript-eslint/parser';
+import { Linter } from 'eslint';
+import layerRule from './import-layer-boundary.mjs';
+import cycleRule from './no-static-import-cycle.mjs';
+
+const PR = 'https://github.com/abhigyanpatwari/GitNexus/pull/4767#discussion_r';
+
+/** `files`: the tree on disk. `expect`: every report, as `file:line messageId`. */
+const CASES = [
+  {
+    name: '.mjs import picks the .mts file over a .ts sibling',
+    from: `${PR}5039079455`,
+    files: {
+      'core/entry.ts': "import '../neutral/bridge.mjs';",
+      'neutral/bridge.mts': "import '../cli/run.js';",
+      'neutral/bridge.ts': '',
+      'cli/run.ts': "import '../core/entry.js';",
+    },
+    expect: [
+      'cli/run.ts:1 cycle',
+      'core/entry.ts:1 cycle',
+      'core/entry.ts:1 layer',
+      'neutral/bridge.mts:1 cycle',
+      'neutral/bridge.mts:1 layer',
+    ],
+  },
+  {
+    name: 'import type = require() is a layer edge, never a cycle edge',
+    from: `${PR}5039079464`,
+    files: {
+      'core/a.ts': "import type B = require('../server/b.js');",
+      'server/b.ts': "import '../core/a.js';",
+    },
+    expect: ['core/a.ts:1 layer'],
+  },
+  {
+    name: 'a .d.ts file in core re-exporting from server',
+    from: `${PR}5039079473`,
+    files: {
+      'core/protocol.d.ts': "export type { StartMessage } from '../server/protocol.js';",
+      'server/protocol.ts': 'export type StartMessage = {};',
+    },
+    expect: ['core/protocol.d.ts:1 layer'],
+  },
+  {
+    name: 'existing JSON and explicit .ts paths resolve',
+    from: `${PR}5039079480`,
+    files: {
+      'a.ts':
+        "import t from './table.json' with { type: 'json' };\nimport type { E } from './other.ts';",
+      'table.json': '{}',
+      'other.ts': 'export type E = 1;',
+    },
+    expect: [],
+  },
+  {
+    name: 'a file that does not parse: its importer is told, nothing aborts',
+    from: `${PR}5054501644`,
+    files: { 'broken.ts': 'export function pending(', 'ok.ts': "import './broken.js';" },
+    expect: ['broken.ts:1 parse-error', 'ok.ts:1 unparsed'],
+  },
+  {
+    name: 'top-level require() between core and server',
+    from: `${PR}5054501647`,
+    files: {
+      'core/a.cts': "require('../server/b.cjs');",
+      'server/b.cts': "require('../core/a.cjs');",
+    },
+    expect: ['core/a.cts:1 cycle', 'core/a.cts:1 layer', 'server/b.cts:1 cycle'],
+  },
+  {
+    name: 'CommonJS resolves extensionless paths, ESM does not',
+    from: `${PR}5054501649`,
+    files: {
+      'cjs/use.cts': "import type { B } from './types';",
+      'cjs/types.ts': 'export type B = 1;',
+      'main.ts': "import type Bare = require('./bare');\nimport './esm';",
+      'bare.ts': 'export {};',
+      'esm.ts': '',
+    },
+    expect: ['main.ts:2 unresolved'],
+  },
+  {
+    name: 'each computed import() beyond the baseline count is reported',
+    from: `${PR}5054501655`,
+    files: {
+      'cli/watch-backend.ts':
+        'export const a = (n: string) => import(n);\nexport const b = (n: string) => import(n);',
+    },
+    expect: ['cli/watch-backend.ts:2 unresolved'],
+  },
+  {
+    name: 'core reaching server through two neutral files: every hop',
+    from: `${PR}5054501660`,
+    files: {
+      'core/a.ts': "import '../neutral/one.js';",
+      'neutral/one.ts': "import './two.js';",
+      'neutral/two.ts': "import '../server/upper.js';",
+      'server/upper.ts': '',
+    },
+    expect: ['core/a.ts:1 layer', 'neutral/one.ts:1 layer', 'neutral/two.ts:1 layer'],
+  },
+];
+
+const config = (root) => ({
+  files: ['**/*.ts', '**/*.mts', '**/*.cts'],
+  languageOptions: { parser: tsParser },
+  plugins: { gitnexus: { rules: { layer: layerRule, cycle: cycleRule } } },
+  rules: { 'gitnexus/layer': ['error', { root }], 'gitnexus/cycle': ['error', { root }] },
+});
+
+const SOURCE = /\.[cm]?ts$/;
+
+function writeTree(dir, files) {
+  for (const [file, text] of Object.entries(files)) {
+    mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
+    writeFileSync(path.join(dir, file), text);
+  }
+}
+
+/** Lints `files` as found under `dir`, scanning `root`, and returns the reports. */
+function lintTree(linter, dir, files, { root = dir, order = (names) => names } = {}) {
+  const reports = [];
+  for (const file of order(Object.keys(files).filter((f) => SOURCE.test(f)))) {
+    for (const m of linter.verify(files[file], config(root), path.join(dir, file))) {
+      reports.push(`${file}:${m.line} ${m.fatal ? 'parse-error' : m.messageId}`);
+    }
+  }
+  return reports.sort();
+}
+
+const tempDir = (t, name = 'case') => {
+  const parent = realpathSync.native(mkdtempSync(path.join(os.tmpdir(), 'import-regress-')));
+  t.after(() => rmSync(parent, { recursive: true, force: true }));
+  const dir = path.join(parent, name);
+  mkdirSync(dir);
+  return dir;
+};
+
+/** Ways to lint the same tree that must all give the case's expected reports. */
+const SETUPS = {
+  plain(t, files) {
+    const dir = tempDir(t);
+    writeTree(dir, files);
+    return lintTree(new Linter({ cwd: dir }), dir, files);
+  },
+  'through a symlink'(t, files) {
+    const dir = tempDir(t);
+    writeTree(dir, files);
+    const link = `${dir}-link`;
+    symlinkSync(dir, link, 'dir');
+    // The config names the real path, as a repo config does; the editor opens the link.
+    return lintTree(new Linter({ cwd: link }), link, files, { root: dir });
+  },
+  'path with a space'(t, files) {
+    const dir = tempDir(t, 'my checkout');
+    writeTree(dir, files);
+    return lintTree(new Linter({ cwd: dir }), dir, files);
+  },
+  'beside an unrelated broken file'(t, files) {
+    const dir = tempDir(t);
+    writeTree(dir, { ...files, 'zz-noise/broken.ts': 'export const = ;' });
+    return lintTree(new Linter({ cwd: dir }), dir, files);
+  },
+  'one warm process, files in reverse order'(t, files) {
+    const dir = tempDir(t);
+    writeTree(dir, files);
+    const linter = new Linter({ cwd: dir });
+    lintTree(linter, dir, files);
+    return lintTree(linter, dir, files, { order: (names) => names.reverse() });
+  },
+};
+
+for (const { name, from, files, expect } of CASES) {
+  describe(`${name} (${from})`, () => {
+    for (const [setup, run] of Object.entries(SETUPS)) {
+      it(setup, (t) => assert.deepEqual(run(t, files), expect));
+    }
+  });
+}
