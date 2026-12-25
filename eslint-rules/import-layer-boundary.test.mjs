@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
@@ -82,6 +82,27 @@ new RuleTester({ languageOptions: { parser: tsParser } }).run('import-layer-boun
       errors: [layer(1)],
     },
     {
+      name: 'a new import in a neutral file core reaches, that leads on to server',
+      filename: fixtureFile('utils/hop.ts'),
+      code: "import '../core/inner.js';\nimport '../utils/far.js';",
+      options,
+      errors: [layer(1), layer(2)],
+    },
+    {
+      name: 'an extensionless import in a .cts file, resolved as CommonJS, on the import',
+      filename: fixtureFile('core/legacy.cts'),
+      code: "export {};\nimport type { Run } from '../cli/run';",
+      options,
+      errors: [layer(2)],
+    },
+    {
+      name: 'a relative require(), on the call; a computed one is left alone',
+      filename: fixtureFile('core/legacy.cts'),
+      code: "const name = 'x';\nrequire(name);\nconst run = require('../cli/run');",
+      options,
+      errors: [layer(3)],
+    },
+    {
       name: 'an extensionless import the scan cannot follow',
       filename: fixtureFile('core/entry.ts'),
       code: "import { x } from '../server/x';",
@@ -94,6 +115,13 @@ new RuleTester({ languageOptions: { parser: tsParser } }).run('import-layer-boun
       code: 'export const a = (n: string) => import(n);\nexport const b = (n: string) => import(n);',
       options,
       errors: [unresolved(1), unresolved(2)],
+    },
+    {
+      name: 'a second computed import() where the baseline accepts one',
+      filename: fixtureFile('cli/watch-backend.ts'),
+      code: 'export const a = (n: string) => import(n);\nexport const b = (n: string) => import(n);',
+      options,
+      errors: [unresolved(1)],
     },
     {
       name: 'a computed import()',
@@ -131,5 +159,76 @@ describe('a long-running ESLint process', () => {
     writeFileSync(path.join(dir, 'cli', 'c.ts'), '');
     await new Promise((resolve) => setTimeout(resolve, 2100)); // past REFRESH_MS
     assert.deepEqual(lint(), ['layer']);
+  });
+});
+
+describe('a checkout opened through a symlink', () => {
+  it('reports what the real path reports', (t) => {
+    const link = path.join(os.tmpdir(), `import-rules-link-${process.pid}`);
+    symlinkSync(root, link, 'dir');
+    t.after(() => rmSync(link, { force: true }));
+    const messages = new Linter({ cwd: link }).verify(
+      "import '../neutral/bridge.mjs';",
+      {
+        files: ['**/*.ts'],
+        languageOptions: { parser: tsParser },
+        plugins: { gitnexus: { rules: { 'import-layer-boundary': rule } } },
+        rules: { 'gitnexus/import-layer-boundary': ['error', { root }] },
+      },
+      path.join(link, 'core', 'entry.ts'),
+    );
+    assert.deepEqual(
+      messages.map((m) => m.messageId),
+      ['layer'],
+    );
+  });
+});
+
+describe('a long-running ESLint process, JSON imports', () => {
+  it('notices a JSON file deleted and restored under an unchanged importer', async (t) => {
+    const dir = realpathSync.native(mkdtempSync(path.join(os.tmpdir(), 'import-rules-')));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const importer = "import table from './table.json' with { type: 'json' };";
+    writeFileSync(path.join(dir, 'a.ts'), importer);
+    writeFileSync(path.join(dir, 'table.json'), '{}');
+    const linter = new Linter({ cwd: dir });
+    const config = {
+      files: ['**/*.ts'],
+      languageOptions: { parser: tsParser },
+      plugins: { gitnexus: { rules: { 'import-layer-boundary': rule } } },
+      rules: { 'gitnexus/import-layer-boundary': ['error', { root: dir }] },
+    };
+    const lint = () =>
+      linter.verify(importer, config, path.join(dir, 'a.ts')).map((m) => m.messageId);
+    const pastRefresh = () => new Promise((resolve) => setTimeout(resolve, 2100));
+
+    assert.deepEqual(lint(), []);
+    rmSync(path.join(dir, 'table.json'));
+    await pastRefresh();
+    assert.deepEqual(lint(), ['unresolved']);
+    writeFileSync(path.join(dir, 'table.json'), '{}');
+    await pastRefresh();
+    assert.deepEqual(lint(), []);
+  });
+});
+
+describe('a saved file that does not parse', () => {
+  it('leaves other files linted, and its own unsaved fix is used', (t) => {
+    const dir = realpathSync.native(mkdtempSync(path.join(os.tmpdir(), 'import-rules-')));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    writeFileSync(path.join(dir, 'broken.ts'), 'export function pending(');
+    writeFileSync(path.join(dir, 'ok.ts'), 'debugger;');
+    const linter = new Linter({ cwd: dir });
+    const config = {
+      files: ['**/*.ts'],
+      languageOptions: { parser: tsParser },
+      plugins: { gitnexus: { rules: { 'import-layer-boundary': rule } } },
+      rules: { 'no-debugger': 'error', 'gitnexus/import-layer-boundary': ['error', { root: dir }] },
+    };
+    const lint = (file, code) =>
+      linter.verify(code, config, path.join(dir, file)).map((m) => m.ruleId);
+
+    assert.deepEqual(lint('ok.ts', 'debugger;'), ['no-debugger']);
+    assert.deepEqual(lint('broken.ts', 'export function pending() {}'), []);
   });
 });

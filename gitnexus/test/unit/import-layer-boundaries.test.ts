@@ -1,5 +1,6 @@
 import { spawnSync } from 'node:child_process';
-import { rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import {
@@ -192,6 +193,7 @@ describe('scanSourceImports', () => {
       'd.ts': 'deferred',
       'i.ts': 'type-only',
       'req.ts': 'type-only',
+      'bare.ts': 'type-only',
       'amb.d.ts': 'type-only',
       'explicit.ts': 'type-only',
       'table.json': 'static',
@@ -224,6 +226,27 @@ describe('scanSourceImports', () => {
     expect(findInitializationCycles(scanned.edges).map(describeCycle)).toEqual([
       expect.stringMatching(/core\/entry\.ts > neutral\/bridge\.mts > cli\/run\.ts/),
     ]);
+  });
+
+  it('counts a relative require() as a static import', () => {
+    // Outside the shared fixture: tsc does not resolve require() calls in TS files.
+    const dir = realpathSync.native(mkdtempSync(path.join(os.tmpdir(), 'import-require-')));
+    try {
+      mkdirSync(path.join(dir, 'core'));
+      mkdirSync(path.join(dir, 'server'));
+      writeFileSync(path.join(dir, 'core', 'a.cts'), "const b = require('../server/b.cjs');");
+      writeFileSync(path.join(dir, 'server', 'b.cts'), "const a = require('../core/a.cjs');");
+      const { edges: found } = scanSourceImports(dir);
+      expect(found).toEqual([
+        edge('core/a.cts', 'server/b.cts'),
+        edge('server/b.cts', 'core/a.cts'),
+      ]);
+      expect(findInitializationCycles(found).map(describeCycle)).toEqual([
+        'core/a.cts > server/b.cts > core/a.cts',
+      ]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   describe('agrees with the TypeScript compiler', () => {

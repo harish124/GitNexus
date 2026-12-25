@@ -2,8 +2,8 @@
  * Flags an import that makes `core` depend on `cli`, `mcp` or `server`,
  * directly or through other folders, unless the baseline already lists it.
  * Every import kind counts: static, `import type` and `import()`.
- * An indirect path is flagged on the `core` import that leaves `core` and on
- * the last hop. Also flags relative or computed imports the scan cannot
+ * An indirect path is flagged on each of its imports, from the one that
+ * leaves `core` to the last hop. Also flags relative or computed imports the scan cannot
  * follow, since both boundary rules are blind to them.
  * Layers and baseline: gitnexus/test/helpers/import-boundary-baseline.ts.
  */

@@ -10,7 +10,7 @@
  * - every REFRESH_MS, files changed on disk are re-read, and all files are
  *   re-read when one is added or removed, since that can change any resolution.
  */
-import { readFileSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -43,12 +43,40 @@ export const rootOption = {
   additionalProperties: false,
 };
 
+/** The real path, so a checkout opened through a symlink matches the scan; a new file's folder is resolved instead. */
+function realPath(file) {
+  try {
+    return realpathSync.native(file);
+  } catch {
+    const dir = path.dirname(file);
+    return dir === file ? file : path.join(realPath(dir), path.basename(file));
+  }
+}
+
 /** Per source root: each file's saved text, mtime and imports, and their analysis. */
 const diskGraphs = new Map();
 
 function cacheEntry(root, file, text, mtimeMs, sourceFiles) {
-  return { mtimeMs, text, ...scanner.importsOfFile(root, file, text, sourceFiles) };
+  let imports;
+  try {
+    imports = scanner.importsOfFile(root, file, text, sourceFiles);
+  } catch {
+    // A saved file that does not parse gets ESLint's own parse error when linted;
+    // it must not abort linting every other file.
+    imports = { edges: [], unresolved: [] };
+  }
+  const jsonPaths = [
+    ...imports.edges.map((e) => e.target),
+    ...imports.unresolved.map((entry) =>
+      path.posix.join(path.posix.dirname(file), entry.slice(file.length + 2)),
+    ),
+  ].filter((target) => target.endsWith('.json'));
+  return { mtimeMs, text, jsonPaths, jsonState: jsonState(root, jsonPaths), ...imports };
 }
+
+/** Which of a file's JSON imports exist: JSON files are not listed, so their adds and deletes show here. */
+const jsonState = (root, jsonPaths) =>
+  jsonPaths.map((target) => (existsSync(path.join(root, target)) ? 1 : 0)).join('');
 
 function refreshFromDisk(graph, root) {
   const files = scanner.listSourceFiles(root);
@@ -61,7 +89,10 @@ function refreshFromDisk(graph, root) {
   for (const file of files) {
     const full = path.join(root, file);
     const { mtimeMs } = statSync(full);
-    if (graph.byFile.get(file)?.mtimeMs === mtimeMs) continue;
+    const cached = graph.byFile.get(file);
+    if (cached?.mtimeMs === mtimeMs && cached.jsonState === jsonState(root, cached.jsonPaths)) {
+      continue;
+    }
     graph.byFile.set(
       file,
       cacheEntry(root, file, readFileSync(full, 'utf8'), mtimeMs, graph.sourceFiles),
@@ -103,31 +134,44 @@ function analyse(edges) {
 
 const inLayer = (file, layers) => layers.includes(scanner.layerOf(file));
 
-/**
- * For a lower-layer file: each of its imports that leaves the lower layer and
- * leads, without entering an upper layer, to a new layer violation. Lets the
- * file that leaves `core` be flagged, not only the last hop.
- */
-function crossingsOutOfCore(analysis, file) {
-  const { LOWER_LAYER, UPPER_LAYERS } = baseline;
-  if (!inLayer(file, [LOWER_LAYER]) || analysis.layer.length === 0) return [];
-  const crossings = [];
-  for (const start of new Set(analysis.outgoing.get(file) ?? [])) {
-    if (inLayer(start, [LOWER_LAYER, ...UPPER_LAYERS])) continue;
-    const reached = new Set([start]);
-    const queue = [start];
-    for (const current of queue) {
-      for (const next of analysis.outgoing.get(current) ?? []) {
-        if (reached.has(next) || inLayer(next, UPPER_LAYERS)) continue;
-        reached.add(next);
-        queue.push(next);
-      }
-    }
-    for (const violation of analysis.layer) {
-      if (reached.has(violation.source)) crossings.push([start, violation]);
+/** Files reachable from `from` without entering an upper layer, `from` included. */
+function reachableBelowUpper(analysis, from) {
+  const reached = new Set(from);
+  const queue = [...reached];
+  for (const current of queue) {
+    for (const next of analysis.outgoing.get(current) ?? []) {
+      if (reached.has(next) || inLayer(next, baseline.UPPER_LAYERS)) continue;
+      reached.add(next);
+      queue.push(next);
     }
   }
-  return crossings;
+  return reached;
+}
+
+/**
+ * For a file on a path out of the lower layer: each of its imports that leads,
+ * without entering an upper layer, to a new layer violation. Flags every hop
+ * of the path, not only the last; a lower-to-lower import is left to the
+ * lower-layer file it reaches.
+ */
+function hopsToViolations(analysis, file) {
+  const { LOWER_LAYER, UPPER_LAYERS } = baseline;
+  if (analysis.layer.length === 0 || inLayer(file, UPPER_LAYERS)) return [];
+  const inLower = inLayer(file, [LOWER_LAYER]);
+  analysis.fromLower ??= reachableBelowUpper(
+    analysis,
+    [...analysis.outgoing.keys()].filter((f) => inLayer(f, [LOWER_LAYER])),
+  );
+  if (!analysis.fromLower.has(file)) return [];
+  const hops = [];
+  for (const start of new Set(analysis.outgoing.get(file) ?? [])) {
+    if (inLayer(start, UPPER_LAYERS) || (inLower && inLayer(start, [LOWER_LAYER]))) continue;
+    const reached = reachableBelowUpper(analysis, [start]);
+    for (const violation of analysis.layer) {
+      if (reached.has(violation.source)) hops.push([start, violation]);
+    }
+  }
+  return hops;
 }
 
 /**
@@ -139,8 +183,8 @@ function crossingsOutOfCore(analysis, file) {
  */
 export function importGraphFor(context) {
   if (loadError) throw loadError;
-  const root = context.options[0]?.root ?? SOURCE_ROOT;
-  const file = path.relative(root, context.filename).split(path.sep).join('/');
+  const root = realPath(context.options[0]?.root ?? SOURCE_ROOT);
+  const file = path.relative(root, realPath(context.filename)).split(path.sep).join('/');
   if (file.startsWith('..') || path.isAbsolute(file) || !scanner.SOURCE_FILE.test(file)) {
     return undefined;
   }
@@ -162,15 +206,20 @@ export function importGraphFor(context) {
     ...analysis.layer
       .filter((e) => e.source === file)
       .map((e) => [e.target, { edge: scanner.describeEdge(e) }]),
-    ...crossingsOutOfCore(analysis, file).map(([start, e]) => [
+    ...hopsToViolations(analysis, file).map(([start, e]) => [
       start,
       { edge: scanner.describeEdge(e) },
     ]),
   ];
   // Neither check can follow these, so they hide violations; entries read `file: specifier`.
-  const acceptedUnresolved = new Set(baseline.BASELINE_COMPUTED_IMPORTS);
+  // Counted, as the Vitest gate does: one baseline line excuses one import.
+  const accepted = [...baseline.BASELINE_COMPUTED_IMPORTS];
   const unresolved = own.unresolved
-    .filter((entry) => !acceptedUnresolved.has(entry))
+    .filter((entry) => {
+      const index = accepted.indexOf(entry);
+      if (index !== -1) accepted.splice(index, 1);
+      return index === -1;
+    })
     .map((entry) => entry.slice(file.length + 2))
     .map((specifier) => [specifier, { specifier }]);
   // A cycle's files repeat the first last, so this file's hop is the import of the next one.
@@ -179,7 +228,14 @@ export function importGraphFor(context) {
     return index === -1 ? [] : [[files[index + 1], { cycle: scanner.describeCycle(files) }]];
   });
   // An import that resolves to nothing is keyed by its own specifier, as `unresolved` is.
-  const resolve = (specifier) =>
-    scanner.resolveRelative(root, file, specifier, graph.sourceFiles) ?? specifier;
+  // `commonJs`: an `import x = require()`, resolved by CommonJS rules in any file.
+  const resolve = (specifier, commonJs) =>
+    scanner.resolveRelative(
+      root,
+      file,
+      specifier,
+      graph.sourceFiles,
+      commonJs || scanner.isCommonJsFile(file),
+    ) ?? specifier;
   return { file, layer, cycles, unresolved, resolve, computedImport: scanner.COMPUTED_IMPORT };
 }

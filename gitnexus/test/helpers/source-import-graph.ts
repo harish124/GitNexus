@@ -8,11 +8,12 @@
  * compile time and `deferred` ones (`import()`) run after module
  * initialization, so only `static` edges can force initialization order.
  *
- * shortcut: not modelled are `require()`/`createRequire`, non-relative aliases
- * (`paths`, `#imports`), and workers or child processes started from
- * `new URL('./x.js', import.meta.url)`. No relative `require()` or alias
- * exists today, and the `new URL` launches in `core` start files in
- * `core` or scripts outside `src`; extend here if that changes.
+ * shortcut: not modelled are a computed `require(x)`, a require under another
+ * name (`createRequire(...)('./x')`), non-relative aliases (`paths`,
+ * `#imports`), and workers or child processes started from
+ * `new URL('./x.js', import.meta.url)`. None of these reach a relative file
+ * today, and the `new URL` launches in `core` start files in `core` or
+ * scripts outside `src`; extend here if that changes.
  *
  * Not test-only: the ESLint rules in eslint-rules/import-graph.mjs load this
  * file and import-boundary-baseline.ts, so lint and Vitest share one scanner.
@@ -43,6 +44,8 @@ export const COMPUTED_IMPORT = '<computed import()>';
 interface RawImport {
   specifier: string;
   kind: ImportKind;
+  /** Resolved by CommonJS rules whatever the file's mode: `import x = require()`. */
+  commonJs?: boolean;
 }
 
 export const SOURCE_FILE = /\.([mc]?ts|tsx)$/;
@@ -60,6 +63,10 @@ const TS_SUFFIXES_BY_JS_EXTENSION: Record<string, readonly string[]> = {
   '.mjs': ['.mts', '.d.mts'],
   '.cjs': ['.cts', '.d.cts'],
 };
+/** What CommonJS resolution also tries for a path with no JS extension, in its order. */
+const COMMONJS_SUFFIXES = ['.ts', '.tsx', '.d.ts', '/index.ts', '/index.tsx', '/index.d.ts'];
+/** A file whose imports TypeScript resolves by CommonJS rules (the package is `type: module`). */
+export const isCommonJsFile = (file: string): boolean => file.endsWith('.cts');
 
 export function listSourceFiles(root: string, dir = root): string[] {
   const files: string[] = [];
@@ -111,11 +118,16 @@ function rawImportOf(node: t.Node): RawImport | undefined {
   }
   if (t.isTSImportEqualsDeclaration(node) && t.isTSExternalModuleReference(node.moduleReference)) {
     const kind = node.importKind === 'type' ? 'type-only' : 'static';
-    return { specifier: node.moduleReference.expression.value, kind };
+    return { specifier: node.moduleReference.expression.value, kind, commonJs: true };
   }
   if (t.isTSImportType(node)) return { specifier: node.source.value, kind: 'type-only' };
   if (t.isImportExpression(node)) {
     return { specifier: staticStringValue(node.source) ?? COMPUTED_IMPORT, kind: 'deferred' };
+  }
+  // `require('./x')` loads its target as it runs, so it orders initialization like a static import.
+  if (t.isCallExpression(node) && t.isIdentifier(node.callee, { name: 'require' })) {
+    const specifier = node.arguments[0] && staticStringValue(node.arguments[0]);
+    if (specifier !== undefined) return { specifier, kind: 'static', commonJs: true };
   }
   return undefined;
 }
@@ -125,6 +137,7 @@ export function resolveRelative(
   from: string,
   specifier: string,
   sourceFiles: ReadonlySet<string>,
+  commonJs = isCommonJsFile(from),
 ): string | undefined {
   const written = path.posix.join(path.posix.dirname(from), specifier);
   if (EXPLICIT_TARGET.test(written)) {
@@ -134,9 +147,13 @@ export function resolveRelative(
     return found ? written : undefined;
   }
   const extension = path.posix.extname(written);
-  const suffixes = TS_SUFFIXES_BY_JS_EXTENSION[extension] ?? [];
-  const stem = written.slice(0, -extension.length);
-  return suffixes.map((suffix) => stem + suffix).find((candidate) => sourceFiles.has(candidate));
+  const suffixes = TS_SUFFIXES_BY_JS_EXTENSION[extension];
+  const candidates = suffixes
+    ? suffixes.map((suffix) => written.slice(0, -extension.length) + suffix)
+    : commonJs
+      ? COMMONJS_SUFFIXES.map((suffix) => written + suffix)
+      : [];
+  return candidates.find((candidate) => sourceFiles.has(candidate));
 }
 
 export interface SourceImportScan {
@@ -165,7 +182,13 @@ export function importsOfFile(
       continue;
     }
     if (!raw.specifier.startsWith('.')) continue;
-    const target = resolveRelative(root, file, raw.specifier, sourceFiles);
+    const target = resolveRelative(
+      root,
+      file,
+      raw.specifier,
+      sourceFiles,
+      raw.commonJs || isCommonJsFile(file),
+    );
     if (!target) {
       unresolved.push(`${file}: ${raw.specifier}`);
       continue;

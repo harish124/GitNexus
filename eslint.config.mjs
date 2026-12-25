@@ -66,6 +66,8 @@ export default [
       'gitnexus-web/playwright-report/**',
       'gitnexus-web/test-results/**',
       '**/*.d.ts',
+      // Source declarations stay linted: the import boundary rules scan them too.
+      '!gitnexus/src/**/*.d.ts',
       '.claude/**',
       '.history/**',
     ],

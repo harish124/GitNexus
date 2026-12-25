@@ -52,14 +52,14 @@ export function reportAtImports(context, graph, pairs) {
     else reportsByKey.delete(key);
   };
   // Only import specifiers: an ordinary string that looks like a path must not take the report.
-  const atSource = (source, kind) => {
+  const atSource = (source, kind, commonJs = false) => {
     if (!source) return;
     const specifier = staticString(source);
     if (specifier === undefined) {
       reportAt(source, graph.computedImport, kind);
       return;
     }
-    if (specifier.startsWith('.')) reportAt(source, graph.resolve(specifier), kind);
+    if (specifier.startsWith('.')) reportAt(source, graph.resolve(specifier, commonJs), kind);
   };
   const declarationKind = (kind, specifiers, isType) =>
     typeOnly(kind, specifiers, isType) ? 'type-only' : 'static';
@@ -76,9 +76,16 @@ export function reportAtImports(context, graph, pairs) {
       ),
     ExportAllDeclaration: (node) => atSource(node.source, declarationKind(node.exportKind, [])),
     ImportExpression: (node) => atSource(node.source, 'deferred'),
+    // A literal `require('./x')`, which the scanner counts as a static import.
+    CallExpression: (node) => {
+      const [source] = node.arguments;
+      if (node.callee.type === 'Identifier' && node.callee.name === 'require' && source) {
+        if (staticString(source) !== undefined) atSource(source, 'static', true);
+      }
+    },
     TSImportEqualsDeclaration: (node) => {
       if (node.moduleReference.type === 'TSExternalModuleReference') {
-        atSource(node.moduleReference.expression, declarationKind(node.importKind, []));
+        atSource(node.moduleReference.expression, declarationKind(node.importKind, []), true);
       }
     },
     // `import('./x.js').T` in a type; older parsers name the literal `argument`.

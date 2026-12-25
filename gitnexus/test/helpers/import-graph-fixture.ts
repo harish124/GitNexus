@@ -42,6 +42,10 @@ export function writeImportGraphFixture(): string {
     write('core/inner.ts', "import '../utils/far.js';");
     write('utils/far.ts', "import '../server/api.js';");
     write('server/api.ts', '');
+    // CommonJS resolution takes extensionless paths: in a .cts file, and in `import x = require()`.
+    write('cjs/use.cts', "import type { B } from './types';");
+    write('cjs/types.ts', 'export type B = string;');
+    write('bare.ts', 'export type Bare = string;');
     write('amb.d.ts', 'export type Amb = string;');
     write('decl.d.ts', "export type { V } from './v.js';");
     write('table.json', '{}');
@@ -65,6 +69,7 @@ export function writeImportGraphFixture(): string {
         "export const lazy = () => import('./d.js');",
         "export type Inline = import('./i.js').Shape;",
         "import type Req = require('./req.js');",
+        "import type Bare = require('./bare');",
         "import type { Amb } from './amb.js';",
         "import type { E } from './explicit.ts';",
         "import table from './table.json' with { type: 'json' };",
