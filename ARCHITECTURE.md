@@ -15,7 +15,7 @@ Monorepo: **CLI/MCP** (`gitnexus/`) + **browser UI** (`gitnexus-web/`).
 
 ### Import layers
 
-Inside `gitnexus/src`, `core/` is the engine and `cli/`, `mcp/` and `server/` are the interfaces built on it. `core` must not import `cli`, `mcp` or `server`, directly or through another folder, and that includes type-only and deferred (`import()`) imports. New static initialization cycles are not allowed either; type-only and deferred imports do not count toward those cycles. `gitnexus/test/unit/import-layer-boundaries.test.ts` enforces both rules, and the existing exceptions are listed one per line in `gitnexus/test/helpers/import-boundary-baseline.ts`. Fix an exception, then delete its line. A layer exception is the one edge that enters `cli`, `mcp` or `server`, so a new `core` file that reaches such an edge through an existing exception is not reported separately.
+Inside `gitnexus/src`, `core/` is the engine and `cli/`, `mcp/` and `server/` are the interfaces built on it. `core` must not import `cli`, `mcp` or `server`, directly or through another folder, and that includes type-only and deferred (`import()`) imports. New static initialization cycles are not allowed either; type-only and deferred imports do not count toward those cycles. `gitnexus/test/unit/import-layer-boundaries.test.ts` enforces both rules, and the existing exceptions are listed one per line in `gitnexus/tools/import-graph/import-boundary-baseline.ts`. Fix an exception, then delete its line. A layer exception is the one edge that enters `cli`, `mcp` or `server`, so a new `core` file that reaches such an edge through an existing exception is not reported separately.
 
 ## End-to-end flow: index → graph → tools
 

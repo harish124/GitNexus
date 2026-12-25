@@ -6,12 +6,15 @@
  * leaves `core` to the last hop. Also flags relative or computed imports the scan cannot
  * follow, since both boundary rules are blind to them, and imports of a saved
  * file that does not parse.
- * Layers and baseline: gitnexus/test/helpers/import-boundary-baseline.ts.
+ * Layers and baseline: gitnexus/tools/import-graph/import-boundary-baseline.ts.
  */
-import { importGraphFor, rootOption } from './import-graph.mjs';
-import { reportAtImports } from './import-rule-report.mjs';
+import { importGraphFor, rootOption } from './import-graph.ts';
+import type { Rule } from 'eslint';
+import { reportAtImports, type ImportReport } from './import-rule-report.ts';
 
-export default {
+type Pair = [key: string, report: ImportReport];
+
+const rule: Rule.RuleModule = {
   meta: {
     type: 'problem',
     docs: { description: 'Keep core from importing cli, mcp or server beyond the baseline.' },
@@ -27,17 +30,23 @@ export default {
   create(context) {
     const graph = importGraphFor(context);
     if (!graph) return {};
-    const pairs = [
-      ...graph.layer.map(([target, data, kind]) => [target, { messageId: 'layer', data, kind }]),
+    const pairs: Pair[] = [
+      ...graph.layer.map(
+        ([target, data, kind]): Pair => [target, { messageId: 'layer', data, kind }],
+      ),
       // Accepted ones first, so they take the first matching imports and the extra one is flagged.
       ...graph.unresolved
         .toSorted((a, b) => Number(b.accepted) - Number(a.accepted))
-        .map(({ specifier, accepted }) => [
-          specifier,
-          { messageId: 'unresolved', data: { specifier }, silent: accepted, perImport: true },
-        ]),
-      ...graph.unparsed.map(([target, data]) => [target, { messageId: 'unparsed', data }]),
+        .map(
+          ({ specifier, accepted }): Pair => [
+            specifier,
+            { messageId: 'unresolved', data: { specifier }, silent: accepted, perImport: true },
+          ],
+        ),
+      ...graph.unparsed.map(([target, data]): Pair => [target, { messageId: 'unparsed', data }]),
     ];
     return pairs.length === 0 ? {} : reportAtImports(context, graph, pairs);
   },
 };
+
+export default rule;

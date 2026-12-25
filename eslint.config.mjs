@@ -3,10 +3,10 @@ import tsParser from '@typescript-eslint/parser';
 import unusedImports from 'eslint-plugin-unused-imports';
 import reactHooks from 'eslint-plugin-react-hooks';
 import prettierConfig from 'eslint-config-prettier';
-import requireSafeParse from './eslint-rules/require-safe-parse.mjs';
-import noInlineConfidence from './eslint-rules/no-inline-confidence.mjs';
-import importLayerBoundary from './eslint-rules/import-layer-boundary.mjs';
-import noStaticImportCycle from './eslint-rules/no-static-import-cycle.mjs';
+import requireSafeParse from './eslint-rules/require-safe-parse.ts';
+import noInlineConfidence from './eslint-rules/no-inline-confidence.ts';
+import importLayerBoundary from './eslint-rules/import-layer-boundary.ts';
+import noStaticImportCycle from './eslint-rules/no-static-import-cycle.ts';
 
 // Local plugin hosting custom rules that enforce GitNexus-specific invariants.
 const gitnexusLocalPlugin = {
@@ -194,7 +194,7 @@ export default [
 
   // core must not reach cli/mcp/server, and no new static import cycles.
   // Both check the whole src graph; the baseline of accepted entries lives in
-  // gitnexus/test/helpers/import-boundary-baseline.ts. Local rules, because
+  // gitnexus/tools/import-graph/import-boundary-baseline.ts. Local rules, because
   // eslint-plugin-boundaries misses core -> neutral folder -> server paths.
   // Stale baseline entries are checked only by the Vitest gate.
   {

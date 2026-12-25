@@ -49,7 +49,8 @@ jobs:
         with:
           lifecycle-scripts: 'false'
       - run: npx eslint .
-      - run: node --test eslint-rules/*.test.mjs
+      - run: npx tsc -p eslint-rules
+      - run: node --test eslint-rules/*.test.ts
       # CLI coverage already executes this guard against the same first parent.
       - name: Check shared language boundaries and tracked source files
         if: github.event_name == 'pull_request' && !fromJSON(inputs.plan).run.cli

@@ -8,16 +8,20 @@ import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { describe, it } from 'node:test';
+import { describe, it, type TestContext } from 'node:test';
 import tsParser from '@typescript-eslint/parser';
 import { Linter } from 'eslint';
-import layerRule from './import-layer-boundary.mjs';
-import cycleRule from './no-static-import-cycle.mjs';
+import layerRule from './import-layer-boundary.ts';
+import cycleRule from './no-static-import-cycle.ts';
 
 const PR = 'https://github.com/abhigyanpatwari/GitNexus/pull/4767#discussion_r';
 
 /** `files`: the tree on disk. `expect`: every report, as `file:line messageId`. */
-const CASES = [
+/** Each file's path and text. */
+type Tree = Record<string, string>;
+
+/** `from`: the review comment the case came from. */
+const CASES: { name: string; from: string; files: Tree; expect: string[] }[] = [
   {
     name: '.mjs import picks the .mts file over a .ts sibling',
     from: `${PR}5039079455`,
@@ -161,7 +165,7 @@ const CASES = [
   },
 ];
 
-const config = (root) => ({
+const config = (root: string): Linter.Config => ({
   files: ['**/*.ts', '**/*.mts', '**/*.cts'],
   languageOptions: { parser: tsParser },
   plugins: { gitnexus: { rules: { layer: layerRule, cycle: cycleRule } } },
@@ -170,7 +174,7 @@ const config = (root) => ({
 
 const SOURCE = /\.[cm]?ts$/;
 
-function writeTree(dir, files) {
+function writeTree(dir: string, files: Tree): void {
   for (const [file, text] of Object.entries(files)) {
     mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
     writeFileSync(path.join(dir, file), text);
@@ -178,8 +182,13 @@ function writeTree(dir, files) {
 }
 
 /** Lints `files` as found under `dir`, scanning `root`, and returns the reports. */
-function lintTree(linter, dir, files, { root = dir, order = (names) => names } = {}) {
-  const reports = [];
+function lintTree(
+  linter: Linter,
+  dir: string,
+  files: Tree,
+  { root = dir, order = (names: string[]) => names } = {},
+): string[] {
+  const reports: string[] = [];
   for (const file of order(Object.keys(files).filter((f) => SOURCE.test(f)))) {
     for (const m of linter.verify(files[file], config(root), path.join(dir, file))) {
       reports.push(`${file}:${m.line} ${m.fatal ? 'parse-error' : m.messageId}`);
@@ -188,7 +197,7 @@ function lintTree(linter, dir, files, { root = dir, order = (names) => names } =
   return reports.sort();
 }
 
-const tempDir = (t, name = 'case') => {
+const tempDir = (t: TestContext, name = 'case') => {
   const parent = realpathSync.native(mkdtempSync(path.join(os.tmpdir(), 'import-regress-')));
   t.after(() => rmSync(parent, { recursive: true, force: true }));
   const dir = path.join(parent, name);
@@ -197,7 +206,7 @@ const tempDir = (t, name = 'case') => {
 };
 
 /** Ways to lint the same tree that must all give the case's expected reports. */
-const SETUPS = {
+const SETUPS: Record<string, (t: TestContext, files: Tree) => string[]> = {
   plain(t, files) {
     const dir = tempDir(t);
     writeTree(dir, files);

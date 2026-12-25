@@ -9,7 +9,7 @@ import {
   BASELINE_LAYER_VIOLATIONS,
   LOWER_LAYER,
   UPPER_LAYERS,
-} from '../helpers/import-boundary-baseline.js';
+} from '../../tools/import-graph/import-boundary-baseline.js';
 import {
   describeCycle,
   describeEdge,
@@ -18,8 +18,8 @@ import {
   scanSourceImports,
   SOURCE_FILE,
   type SourceImport,
-} from '../helpers/source-import-graph.js';
-import { writeImportGraphFixture } from '../helpers/import-graph-fixture.js';
+} from '../../tools/import-graph/source-import-graph.js';
+import { writeImportGraphFixture } from '../../tools/import-graph/import-graph-fixture.js';
 
 const srcRoot = path.resolve(__dirname, '../../src');
 const scan = scanSourceImports(srcRoot);

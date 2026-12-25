@@ -3,8 +3,8 @@ import path from 'node:path';
 import { describe, it } from 'node:test';
 import tsParser from '@typescript-eslint/parser';
 import { Linter, RuleTester } from 'eslint';
-import { useImportGraphFixture } from './import-graph-fixture.mjs';
-import rule from './no-static-import-cycle.mjs';
+import { useImportGraphFixture } from './import-graph-fixture.ts';
+import rule from './no-static-import-cycle.ts';
 
 RuleTester.describe = describe;
 RuleTester.it = it;
@@ -13,7 +13,7 @@ RuleTester.it = it;
 const root = useImportGraphFixture();
 
 const options = [{ root }];
-const fixtureFile = (file) => path.join(root, file);
+const fixtureFile = (file: string) => path.join(root, file);
 const cycle = { messageId: 'cycle', line: 1 };
 
 new RuleTester({ languageOptions: { parser: tsParser } }).run('no-static-import-cycle', rule, {
@@ -52,13 +52,13 @@ new RuleTester({ languageOptions: { parser: tsParser } }).run('no-static-import-
 describe('unsaved edits', () => {
   it('stay in their own file: the saved cycle still reports elsewhere', () => {
     const linter = new Linter({ cwd: root });
-    const config = {
+    const config: Linter.Config = {
       files: ['**/*.ts', '**/*.mts'],
       languageOptions: { parser: tsParser },
       plugins: { gitnexus: { rules: { 'no-static-import-cycle': rule } } },
       rules: { 'gitnexus/no-static-import-cycle': ['error', { root }] },
     };
-    const lint = (file, code) =>
+    const lint = (file: string, code: string) =>
       linter.verify(code, config, fixtureFile(file)).map((m) => m.messageId);
 
     // Unsaved text in cli/run.ts breaks the cycle there...

@@ -2,12 +2,12 @@ import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { describe, it } from 'node:test';
+import { describe, it, type TestContext } from 'node:test';
 import tsParser from '@typescript-eslint/parser';
 import { Linter, RuleTester } from 'eslint';
-import { REFRESH_MS } from './import-graph.mjs';
-import { useImportGraphFixture } from './import-graph-fixture.mjs';
-import rule from './import-layer-boundary.mjs';
+import { REFRESH_MS } from './import-graph.ts';
+import { useImportGraphFixture } from './import-graph-fixture.ts';
+import rule from './import-layer-boundary.ts';
 
 RuleTester.describe = describe;
 RuleTester.it = it;
@@ -16,18 +16,18 @@ RuleTester.it = it;
 const root = useImportGraphFixture();
 
 const options = [{ root }];
-const fixtureFile = (file) => path.join(root, file);
-const layer = (line) => ({ messageId: 'layer', line });
-const unresolved = (line) => ({ messageId: 'unresolved', line });
+const fixtureFile = (file: string) => path.join(root, file);
+const layer = (line: number) => ({ messageId: 'layer', line });
+const unresolved = (line: number) => ({ messageId: 'unresolved', line });
 /** A flat config running only this rule on `scanRoot`, plus any `extraRules`. */
-const lintConfig = (scanRoot, extraRules = {}) => ({
+const lintConfig = (scanRoot: string, extraRules: Linter.RulesRecord = {}): Linter.Config => ({
   files: ['**/*.ts'],
   languageOptions: { parser: tsParser },
   plugins: { gitnexus: { rules: { 'import-layer-boundary': rule } } },
   rules: { ...extraRules, 'gitnexus/import-layer-boundary': ['error', { root: scanRoot }] },
 });
 /** A new temp dir, in its long canonical form, deleted after test `t`. */
-const tempDir = (t) => {
+const tempDir = (t: TestContext) => {
   const dir = realpathSync.native(mkdtempSync(path.join(os.tmpdir(), 'import-rules-')));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   return dir;
@@ -222,7 +222,7 @@ describe('a saved file that does not parse', () => {
     writeFileSync(path.join(dir, 'ok.ts'), 'debugger;');
     const linter = new Linter({ cwd: dir });
     const config = lintConfig(dir, { 'no-debugger': 'error' });
-    const lint = (file, code) =>
+    const lint = (file: string, code: string) =>
       linter.verify(code, config, path.join(dir, file)).map((m) => m.ruleId);
 
     assert.deepEqual(lint('ok.ts', 'debugger;'), ['no-debugger']);

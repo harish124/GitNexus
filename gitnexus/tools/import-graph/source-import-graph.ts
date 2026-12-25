@@ -22,14 +22,14 @@
  * import()` inside one is `static` though nothing waits for it. Follow the
  * promise and the call if a real cycle hides behind either.
  *
- * Not test-only: the ESLint rules in eslint-rules/import-graph.mjs load this
+ * The ESLint rules in eslint-rules/import-graph.ts load this
  * file and import-boundary-baseline.ts, so lint and Vitest share one scanner.
  */
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import * as t from '@babel/types';
 import { findImportCycles } from '../../src/core/graph/import-cycles.js';
-import { forEachChild, parseTypeScript, staticStringValue } from './parse-typescript-source.js';
+import { forEachChild, parseTypeScript, staticStringValue } from '../parse-typescript-source.js';
 
 export type ImportKind = 'static' | 'deferred' | 'type-only';
 
@@ -183,7 +183,7 @@ export interface SourceImportScan {
 /**
  * Every import in a parsed file, in source order, with whether it sits inside
  * a function that runs later. An immediately called function runs at load
- * time, so it does not count. Same test as `runsLater` in eslint-rules/import-rule-report.mjs.
+ * time, so it does not count. Same test as `runsLater` in eslint-rules/import-rule-report.ts.
  */
 function collectRawImports(
   node: t.Node,
