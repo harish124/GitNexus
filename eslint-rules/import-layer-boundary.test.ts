@@ -176,6 +176,24 @@ describe('a long-running ESLint process', () => {
     await pastRefresh();
     assert.deepEqual(lint(), ['layer']);
   });
+
+  // https://github.com/abhigyanpatwari/GitNexus/pull/4767#discussion_r5060445080
+  it('links a saved import to a new file before it is saved', (t) => {
+    const dir = tempDir(t);
+    mkdirSync(path.join(dir, 'core'));
+    mkdirSync(path.join(dir, 'server'));
+    writeFileSync(path.join(dir, 'core', 'a.ts'), "import '../neutral/new.js';");
+    writeFileSync(path.join(dir, 'server', 's.ts'), '');
+    const messages = new Linter({ cwd: dir }).verify(
+      "import '../server/s.js';",
+      lintConfig(dir),
+      path.join(dir, 'neutral', 'new.ts'),
+    );
+    assert.deepEqual(
+      messages.map((m) => m.messageId),
+      ['layer'],
+    );
+  });
 });
 
 describe('a checkout opened through a symlink', () => {
@@ -252,5 +270,7 @@ describe('a saved file that does not parse', () => {
       ],
     );
     assert.deepEqual(lint('broken.ts', 'export function pending() {}'), []);
+    // https://github.com/abhigyanpatwari/GitNexus/pull/4767#discussion_r5060445086
+    assert.deepEqual(lint('broken.ts', "import './broken.js';"), []);
   });
 });

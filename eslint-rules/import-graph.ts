@@ -276,7 +276,20 @@ export function importGraphFor(context: Rule.RuleContext): ImportGraph | undefin
   } else {
     // Unsaved or new file: swap its imports in for this lint only.
     own = scanner.importsOfFile(root, file, text, sourceFiles);
-    const saved = [...graph.byFile].flatMap(([name, entry]) => (name === file ? [] : entry.edges));
+    const isNew = sourceFiles !== graph.sourceFiles;
+    const saved = [...graph.byFile].flatMap(([name, entry]) => {
+      if (name === file) return [];
+      // A saved import of a new file was unresolved until now: rescan with it listed.
+      const waiting =
+        isNew &&
+        !entry.unparsed &&
+        entry.unresolvedSpecifiers.some(
+          (s) => s !== scanner.COMPUTED_IMPORT && s !== scanner.COMPUTED_REQUIRE,
+        );
+      return waiting
+        ? scanner.importsOfFile(root, name, entry.text, sourceFiles).edges
+        : entry.edges;
+    });
     analysis = analyse([...saved, ...own.edges]);
   }
 
@@ -298,7 +311,8 @@ export function importGraphFor(context: Rule.RuleContext): ImportGraph | undefin
   });
   // Paths through a saved file that does not parse are unchecked: say so where it is imported.
   const unparsed = [...new Set(own.edges.map((e) => e.target))]
-    .filter((target) => graph.byFile.get(target)?.unparsed)
+    // The linted file's own saved copy is stale: its live text just parsed.
+    .filter((target) => target !== file && graph.byFile.get(target)?.unparsed)
     .map((target): Finding => [target, { file: target }]);
   // A cycle's files repeat the first last, so this file's hop is the import of the next one.
   const cycles = analysis.cycles.flatMap((files): Finding[] => {

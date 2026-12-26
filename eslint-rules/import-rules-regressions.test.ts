@@ -294,16 +294,25 @@ const CASES: { name: string; from: string; files: Tree; expect: string[] }[] = [
     },
     expect: ['core/a.ts:2 layer'],
   },
+  {
+    name: 'a .tsx file is linted like a .ts file',
+    from: `${PR}5060445079`,
+    files: {
+      'core/a.tsx': "import '../server/b.js';",
+      'server/b.ts': "import '../core/a.js';",
+    },
+    expect: ['core/a.tsx:1 cycle', 'core/a.tsx:1 layer', 'server/b.ts:1 cycle'],
+  },
 ];
 
 const config = (root: string): Linter.Config => ({
-  files: ['**/*.ts', '**/*.mts', '**/*.cts'],
+  files: ['**/*.ts', '**/*.mts', '**/*.cts', '**/*.tsx'],
   languageOptions: { parser: tsParser },
   plugins: { gitnexus: { rules: { layer: layerRule, cycle: cycleRule } } },
   rules: { 'gitnexus/layer': ['error', { root }], 'gitnexus/cycle': ['error', { root }] },
 });
 
-const SOURCE = /\.[cm]?ts$/;
+const SOURCE = /\.([cm]?ts|tsx)$/;
 
 function writeTree(dir: string, files: Tree): void {
   for (const [file, text] of Object.entries(files)) {
