@@ -89,6 +89,13 @@ interface DiskGraph {
 /** Per source root: each file's saved text, mtime and imports, and their analysis. */
 const diskGraphs = new Map<string, DiskGraph>();
 
+/** A file's imports, each computed load keyed by its code as the baseline pins it. */
+const scan = (root: string, file: string, text: string, sourceFiles: ReadonlySet<string>) =>
+  scanner.importsOfFile(root, file, text, sourceFiles, scanner.computedSite);
+
+/** An unresolved relative specifier: a computed load's code never starts with `.`. */
+const isRelative = (specifier: string): boolean => specifier.startsWith('.');
+
 function cacheEntry(
   root: string,
   file: string,
@@ -99,20 +106,20 @@ function cacheEntry(
   let imports: FileImports;
   let unparsed = false;
   try {
-    imports = scanner.importsOfFile(root, file, text, sourceFiles);
+    imports = scan(root, file, text, sourceFiles);
   } catch (error) {
     // A syntax error in a saved file must not abort linting every other file;
     // any other scanner error is a bug and still throws.
     // It gets ESLint's parse error itself, and its importers an `unparsed` report.
     if ((error as { code?: string } | null)?.code !== 'BABEL_PARSER_SYNTAX_ERROR') throw error;
-    imports = { edges: [], unresolvedSpecifiers: [], kinds: new Map() };
+    imports = { edges: [], unresolvedSpecifiers: [], kinds: new Map(), computed: new Map() };
     unparsed = true;
   }
   // JSON files are not listed, so their adds and deletes show only here.
   const jsonImports = [
     ...imports.edges.map((e) => e.target),
     ...imports.unresolvedSpecifiers
-      .filter((s) => s !== scanner.COMPUTED_IMPORT && s !== scanner.COMPUTED_REQUIRE)
+      .filter(isRelative)
       .map((s) => path.posix.join(path.posix.dirname(file), s))
       // An extensionless require() would find `<path>.json` once it exists.
       .flatMap((target) => [target, `${target}.json`]),
@@ -182,6 +189,9 @@ function analyse(edges: SourceImport[]): Analysis {
   };
 }
 
+/** `foo.ts`, `foo.tsx`, `foo.d.ts` and `foo/index.ts` share a stem: one may shadow another. */
+const stem = (file: string): string => file.replace(/(\/index)?(\.d)?\.[^./]+$/, '');
+
 const inLayer = (file: string, layers: readonly string[]): boolean =>
   layers.includes(scanner.layerOf(file));
 
@@ -239,8 +249,8 @@ export interface ImportGraph {
   resolve: (specifier: string, commonJs?: boolean) => string;
   /** Each load's kind, by its node's source offsets in the live text, as the scanner reads it. */
   kindAt: (start: number, end: number) => Scanner.ImportKind | undefined;
-  computedImport: string;
-  computedRequire: string;
+  /** A computed load's key in `unresolved`: its code, as the baseline pins it. */
+  computedAt: (start: number, end: number) => string | undefined;
 }
 
 /**
@@ -275,20 +285,18 @@ export function importGraphFor(context: Rule.RuleContext): ImportGraph | undefin
     analysis = graph.analysis ??= analyse([...graph.byFile.values()].flatMap((e) => e.edges));
   } else {
     // Unsaved or new file: swap its imports in for this lint only.
-    own = scanner.importsOfFile(root, file, text, sourceFiles);
+    own = scan(root, file, text, sourceFiles);
     const isNew = sourceFiles !== graph.sourceFiles;
     const saved = [...graph.byFile].flatMap(([name, entry]) => {
       if (name === file) return [];
-      // A saved import of a new file was unresolved until now: rescan with it listed.
+      // A saved import may resolve to the new file: one unresolved until now, or one
+      // that found a sibling the new file shadows (foo.ts before foo.tsx, foo.d.ts or foo/index.ts).
       const waiting =
         isNew &&
         !entry.unparsed &&
-        entry.unresolvedSpecifiers.some(
-          (s) => s !== scanner.COMPUTED_IMPORT && s !== scanner.COMPUTED_REQUIRE,
-        );
-      return waiting
-        ? scanner.importsOfFile(root, name, entry.text, sourceFiles).edges
-        : entry.edges;
+        (entry.unresolvedSpecifiers.some(isRelative) ||
+          entry.edges.some((e) => stem(e.target) === stem(file)));
+      return waiting ? scan(root, name, entry.text, sourceFiles).edges : entry.edges;
     });
     analysis = analyse([...saved, ...own.edges]);
   }
@@ -303,7 +311,7 @@ export function importGraphFor(context: Rule.RuleContext): ImportGraph | undefin
   ];
   // Neither check can follow these, so they hide violations. Counted, as the
   // Vitest gate does: one baseline line excuses one import, the first in the file.
-  const accepted = [...baseline.BASELINE_COMPUTED_IMPORTS];
+  const accepted = [...baseline.BASELINE_UNRESOLVED];
   const unresolved = own.unresolvedSpecifiers.map((specifier) => {
     const index = accepted.indexOf(scanner.describeUnresolved(file, specifier));
     if (index !== -1) accepted.splice(index, 1);
@@ -331,7 +339,6 @@ export function importGraphFor(context: Rule.RuleContext): ImportGraph | undefin
     unparsed,
     resolve,
     kindAt: (start, end) => own.kinds.get(scanner.loadKey(start, end)),
-    computedImport: scanner.COMPUTED_IMPORT,
-    computedRequire: scanner.COMPUTED_REQUIRE,
+    computedAt: (start, end) => own.computed.get(scanner.loadKey(start, end)),
   };
 }

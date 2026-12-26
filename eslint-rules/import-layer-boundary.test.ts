@@ -139,11 +139,18 @@ new RuleTester({ languageOptions: { parser: tsParser } }).run('import-layer-boun
       errors: [unresolved(1), unresolved(2)],
     },
     {
-      name: 'a second computed import() where the baseline accepts one',
+      name: 'a new computed import() before the one the baseline accepts',
       filename: fixtureFile('cli/watch-backend.ts'),
-      code: 'export const a = (n: string) => import(n);\nexport const b = (n: string) => import(n);',
+      code: 'export const a = (n: string) => import(n);\nexport const b = (entry: string) => import(entry);',
       options,
-      errors: [unresolved(2)],
+      errors: [unresolved(1)],
+    },
+    {
+      name: 'the baseline-accepted computed import() swapped for another',
+      filename: fixtureFile('cli/watch-backend.ts'),
+      code: 'export const a = (n: string) => import(n);',
+      options,
+      errors: [unresolved(1)],
     },
     {
       name: 'a computed import()',
@@ -194,6 +201,26 @@ describe('a long-running ESLint process', () => {
       ['layer'],
     );
   });
+
+  // `foo.js` resolves to foo.ts before foo.tsx or foo.d.ts.
+  for (const shadowed of ['foo.tsx', 'foo.d.ts']) {
+    it(`relinks a saved import when a new file shadows ${shadowed}`, (t) => {
+      const dir = tempDir(t);
+      for (const sub of ['core', 'neutral', 'server']) mkdirSync(path.join(dir, sub));
+      writeFileSync(path.join(dir, 'core', 'a.ts'), "import '../neutral/foo.js';");
+      writeFileSync(path.join(dir, 'neutral', shadowed), '');
+      writeFileSync(path.join(dir, 'server', 's.ts'), '');
+      const messages = new Linter({ cwd: dir }).verify(
+        "import '../server/s.js';",
+        lintConfig(dir),
+        path.join(dir, 'neutral', 'foo.ts'),
+      );
+      assert.deepEqual(
+        messages.map((m) => m.messageId),
+        ['layer'],
+      );
+    });
+  }
 });
 
 describe('a checkout opened through a symlink', () => {

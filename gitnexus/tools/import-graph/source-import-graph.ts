@@ -340,7 +340,7 @@ const computedMarker = (call: AstNode) =>
   t.isImportExpression(call) ? COMPUTED_IMPORT : COMPUTED_REQUIRE;
 
 /** Ignore whitespace and comments. A computed table key distinguishes identical loaders. */
-function computedSite(node: AstNode): string {
+export function computedSite(node: AstNode): string {
   const print = (part: t.Node) => generate(part, { comments: false, concise: true }).code;
   const call = print(node);
   for (let parent = node.parent; parent; parent = parent.parent) {
@@ -359,11 +359,18 @@ export function importsOfFile(
   text: string,
   sourceFiles: ReadonlySet<string>,
   describeComputed: (node: AstNode) => string = computedMarker,
-): { edges: SourceImport[]; unresolvedSpecifiers: string[]; kinds: Map<string, ImportKind> } {
+): {
+  edges: SourceImport[];
+  unresolvedSpecifiers: string[];
+  kinds: Map<string, ImportKind>;
+  computed: Map<string, string>;
+} {
   const edges = new Map<string, SourceImport>();
   const unresolvedSpecifiers: string[] = [];
   // Each load's kind, keyed by its source offsets (see `loadKey`).
   const kinds = new Map<string, ImportKind>();
+  // Each computed load's `describeComputed`, keyed the same way.
+  const computed = new Map<string, string>();
   // Without an explicit ESM mode, Babel can parse `await (expr)` as a call to an identifier.
   const mode = isCommonJsFile(file) ? 'unambiguous' : 'module';
   const nodes = collectDescendants(parseTypeScript(file, text, mode).ast);
@@ -372,9 +379,12 @@ export function importsOfFile(
     const raw = rawImportOf(node, bindings);
     if (!raw) continue;
     const kind = DECLARATION_FILE.test(file) ? 'type-only' : raw.kind;
-    kinds.set(loadKey(node.start!, node.end!), kind);
+    const key = loadKey(node.start!, node.end!);
+    kinds.set(key, kind);
     if (raw.specifier === undefined) {
-      unresolvedSpecifiers.push(describeComputed(node));
+      const code = describeComputed(node);
+      computed.set(key, code);
+      unresolvedSpecifiers.push(code);
       continue;
     }
     if (!raw.specifier.startsWith('.')) continue;
@@ -385,7 +395,7 @@ export function importsOfFile(
     }
     edges.set(`${target}\0${kind}`, { source: file, target, kind });
   }
-  return { edges: [...edges.values()], unresolvedSpecifiers, kinds };
+  return { edges: [...edges.values()], unresolvedSpecifiers, kinds, computed };
 }
 
 /** One baseline line for an import the scan cannot follow: `importer: specifier`. */

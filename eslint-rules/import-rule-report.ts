@@ -39,7 +39,7 @@ function staticString(node: Node): string | undefined {
  * Visitors reporting `{ messageId, data, kind?, perImport? }` for each
  * `[key, report]` pair on every import that `graph.resolve` maps to that key
  * (an imported file, or an unresolved specifier), and on a computed `import()`
- * or `require()` for `graph.computedImport` / `graph.computedRequire`. A report with a `kind` goes only on imports of
+ * or `require()` for its code (`graph.computedAt`). A report with a `kind` goes only on imports of
  * that kind. A `perImport` report takes one import: equal ones go one per
  * matching import, in order. Whatever is left goes on the first line.
  */
@@ -86,7 +86,8 @@ export function reportAtImports(
     const specifier = staticString(source);
     // A computed target is reported on the `import()` or `require()` itself.
     if (specifier === undefined) {
-      reportAt(load, commonJs ? graph.computedRequire : graph.computedImport, kind);
+      const code = graph.computedAt(load.range[0], load.range[1]);
+      if (code) reportAt(load, code, kind);
       return;
     }
     if (specifier.startsWith('.')) reportAt(source, graph.resolve(specifier, commonJs), kind);

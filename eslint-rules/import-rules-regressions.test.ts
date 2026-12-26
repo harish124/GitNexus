@@ -97,11 +97,11 @@ const CASES: { name: string; from: string; files: Tree; expect: string[] }[] = [
     expect: ['main.ts:2 unresolved'],
   },
   {
-    name: 'each computed import() beyond the baseline count is reported',
+    name: 'a computed import() the baseline does not pin is reported',
     from: `${PR}5054501655`,
     files: {
       'cli/watch-backend.ts':
-        'export const a = (n: string) => import(n);\nexport const b = (n: string) => import(n);',
+        'export const a = (entry: string) => import(entry);\nexport const b = (n: string) => import(n);',
     },
     expect: ['cli/watch-backend.ts:2 unresolved'],
   },
