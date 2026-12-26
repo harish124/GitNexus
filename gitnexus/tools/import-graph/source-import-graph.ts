@@ -176,16 +176,34 @@ function runsLater(parent: AstNode, child: AstNode): boolean {
   return parent.generator || !isCall(call) || call.callee !== parent;
 }
 
+/** Whether `fn` itself (not a nested function) can suspend before offset `pos`. */
+function suspendsBefore(fn: t.Function, pos: number): boolean {
+  return collectDescendants(fn.body).some((node: AstNode) => {
+    const suspends = t.isAwaitExpression(node) || (t.isForOfStatement(node) && node.await);
+    if (!suspends || node.end! > pos) return false;
+    let owner = node.parent;
+    while (owner && !t.isFunction(owner)) owner = owner.parent;
+    return owner === fn;
+  });
+}
+
 /** Only inspect execution context for actual loads. Synchronous require needs no await. */
 function loadKind(node: AstNode): ImportKind {
   let awaited = false;
+  // After an await in an async IIFE, the rest runs once module initialization has moved on.
+  let suspended = false;
   for (let child = node; child.parent; child = child.parent) {
     const parent = child.parent;
     if (runsLater(parent, child)) return 'deferred';
-    if (t.isAwaitExpression(parent)) awaited = true;
+    // An await around the IIFE's call makes the module wait for all of it.
+    if (t.isAwaitExpression(parent)) [awaited, suspended] = [true, false];
     // An await in an async IIFE suspends that function. The module must await its call.
-    if (t.isFunction(parent) && parent.body === child) awaited = false;
+    if (t.isFunction(parent) && parent.body === child) {
+      awaited = false;
+      if (parent.async && suspendsBefore(parent, node.start!)) suspended = true;
+    }
   }
+  if (suspended) return 'deferred';
   return isCall(node) || awaited ? 'static' : 'deferred';
 }
 
