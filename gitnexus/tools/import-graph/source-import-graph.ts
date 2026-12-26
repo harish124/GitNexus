@@ -92,10 +92,13 @@ export function listSourceFiles(root: string): string[] {
 const isCall = (node: t.Node | null | undefined) =>
   t.isCallExpression(node) || t.isOptionalCallExpression(node);
 
-function isCreateRequireCall(node: t.Node | null | undefined): boolean {
+function isCreateRequireCall(
+  node: t.Node | null | undefined,
+  createRequireNames: ReadonlySet<string>,
+): boolean {
   if (!isCall(node)) return false;
   const { callee } = node;
-  if (t.isIdentifier(callee)) return callee.name === 'createRequire';
+  if (t.isIdentifier(callee)) return createRequireNames.has(callee.name);
   return (
     (t.isMemberExpression(callee) || t.isOptionalMemberExpression(callee)) &&
     staticMemberName(callee) === 'createRequire'
@@ -120,10 +123,28 @@ function isTypeReference(parent: AstNode): boolean {
  */
 function fileBindings(nodes: readonly AstNode[]) {
   const requires = new Set(['require']);
+  // `import { createRequire as makeRequire } from 'node:module'` names it makeRequire.
+  const createRequireNames = new Set(['createRequire']);
+  for (const node of nodes) {
+    if (!t.isImportDeclaration(node) || !['module', 'node:module'].includes(node.source.value)) {
+      continue;
+    }
+    for (const s of node.specifiers) {
+      if (!t.isImportSpecifier(s)) continue;
+      const imported = t.isIdentifier(s.imported) ? s.imported.name : s.imported.value;
+      if (imported === 'createRequire') {
+        createRequireNames.add(s.local.name);
+      }
+    }
+  }
   const types = new Set<string>();
   const values = new Set<string>();
   for (const node of nodes) {
-    if (t.isVariableDeclarator(node) && t.isIdentifier(node.id) && isCreateRequireCall(node.init)) {
+    if (
+      t.isVariableDeclarator(node) &&
+      t.isIdentifier(node.id) &&
+      isCreateRequireCall(node.init, createRequireNames)
+    ) {
       requires.add(node.id.name);
     }
     if (!t.isIdentifier(node) && !t.isJSXIdentifier(node)) continue;
@@ -133,7 +154,7 @@ function fileBindings(nodes: readonly AstNode[]) {
     else values.add(node.name);
   }
   for (const name of values) types.delete(name);
-  return { requires, types };
+  return { requires, createRequireNames, types };
 }
 
 function isTypeOnly(
@@ -172,14 +193,46 @@ function runsLater(parent: AstNode, child: AstNode): boolean {
   return parent.generator || !isCall(call) || call.callee !== parent;
 }
 
-/** Whether `fn` itself (not a nested function) can suspend before offset `pos`. */
-function suspendsBefore(fn: t.Function, pos: number): boolean {
+const within = (outer: t.Node, inner: t.Node) =>
+  outer.start! <= inner.start! && inner.end! <= outer.end!;
+
+/** Whether `parent` can run without running `child`. */
+function maySkip(parent: AstNode, child: AstNode): boolean {
+  if (t.isIfStatement(parent) || t.isConditionalExpression(parent)) return parent.test !== child;
+  if (t.isLogicalExpression(parent)) return parent.left !== child;
+  if (t.isAssignmentPattern(parent)) return parent.right === child;
+  if (t.isAssignmentExpression(parent)) {
+    return parent.right === child && ['||=', '&&=', '??='].includes(parent.operator);
+  }
+  return (
+    t.isLoop(parent) ||
+    t.isSwitchStatement(parent) ||
+    t.isTryStatement(parent) ||
+    t.isOptionalCallExpression(parent) ||
+    t.isOptionalMemberExpression(parent)
+  );
+}
+
+/** Whether every path through `fn` itself (not a nested function) to `load` first suspends it. */
+function suspendsBefore(fn: t.Function, load: AstNode): boolean {
   return collectDescendants(fn.body).some((node: AstNode) => {
-    const suspends = t.isAwaitExpression(node) || (t.isForOfStatement(node) && node.await);
-    if (!suspends || node.end! > pos) return false;
+    const forAwait = t.isForOfStatement(node) && node.await;
+    if (!forAwait && !t.isAwaitExpression(node)) return false;
     let owner = node.parent;
     while (owner && !t.isFunction(owner)) owner = owner.parent;
-    return owner === fn;
+    if (owner !== fn) return false;
+    // `for await` suspends before its first iteration, even over an empty iterable.
+    if (forAwait && within(node.body, load)) return true;
+    // Else the await must run whenever its statement does, and that statement come
+    // before the load in a block that holds it.
+    let statement: AstNode = node;
+    while (statement.parent && !t.isBlockStatement(statement.parent)) {
+      if (t.isFunction(statement.parent)) return false;
+      if (maySkip(statement.parent, statement)) return false;
+      statement = statement.parent;
+    }
+    const block = statement.parent;
+    return !!block && within(block, load) && statement.end! <= load.start!;
   });
 }
 
@@ -196,7 +249,7 @@ function loadKind(node: AstNode): ImportKind {
     // An await in an async IIFE suspends that function. The module must await its call.
     if (t.isFunction(parent) && parent.body === child) {
       awaited = false;
-      if (parent.async && suspendsBefore(parent, node.start!)) suspended = true;
+      if (parent.async && suspendsBefore(parent, node)) suspended = true;
     }
   }
   if (suspended) return 'deferred';
@@ -205,7 +258,7 @@ function loadKind(node: AstNode): ImportKind {
 
 function rawImportOf(
   node: AstNode,
-  { types, requires }: ReturnType<typeof fileBindings>,
+  { types, requires, createRequireNames }: ReturnType<typeof fileBindings>,
 ): RawImport | undefined {
   switch (node.type) {
     case 'ImportDeclaration':
@@ -232,7 +285,7 @@ function rawImportOf(
       const { callee } = node;
       const loads = t.isIdentifier(callee)
         ? requires.has(callee.name)
-        : isCreateRequireCall(callee);
+        : isCreateRequireCall(callee, createRequireNames);
       if (!loads) return;
       return {
         specifier: staticStringValue(node.arguments[0]),

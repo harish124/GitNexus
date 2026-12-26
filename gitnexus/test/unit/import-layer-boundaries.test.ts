@@ -144,6 +144,12 @@ describe('importsOfFile', () => {
     ["(async () => { await ready; require('./b.js'); })();", 'deferred'],
     ["(async () => { for await (const x of xs); require('./b.js'); })();", 'deferred'],
     ["(async () => { require('./b.js'); await ready; })();", 'static'],
+    ["(async () => { if (flag) await ready; require('./b.js'); })();", 'static'],
+    ["(async () => { flag && (await ready); require('./b.js'); })();", 'static'],
+    ["(async () => { while (flag) await ready; require('./b.js'); })();", 'static'],
+    ["(async () => { if (flag) { await ready; require('./b.js'); } })();", 'deferred'],
+    ["(async () => { for await (const x of xs) require('./b.js'); })();", 'deferred'],
+    ["(async () => (await ready, require('./b.js')))();", 'static'],
     ["(async () => { await require('./b.js'); })();", 'static'],
     ["(async () => { const f = async () => { await ready; }; require('./b.js'); })();", 'static'],
     ["await (async () => { await ready; require('./b.js'); })();", 'static'],
@@ -191,10 +197,24 @@ describe('importsOfFile', () => {
     ["class A { [require('./c.cjs')]() {} }", 'static'],
     ["function f() { return { [require('./c.cjs')]() {} }; }", 'deferred'],
     ["createRequire(import.meta.url)('./c.cjs');", 'static'],
+    [
+      "import { createRequire as make } from 'node:module'; const r = make(import.meta.url); r('./c.cjs');",
+      'static',
+    ],
+    [
+      "import { 'createRequire' as make } from 'module'; const r = make(import.meta.url); r('./c.cjs');",
+      'static',
+    ],
     ["const r = module.createRequire(import.meta.url); r('./c.cjs');", 'static'],
     ["function f() { const r = createRequire(import.meta.url); return r('./c.cjs'); }", 'deferred'],
   ] as const)('classifies %s as %s', (text, kind) => {
     expect(imports(text).edges).toEqual([edge('a.ts', 'c.cts', kind)]);
+  });
+
+  it('follows createRequire only when it comes from node:module', () => {
+    const text =
+      "import { createRequire as make } from './b.js'; const r = make(import.meta.url); r('./c.cjs');";
+    expect(imports(text).edges).toEqual([edge('a.ts', 'b.ts')]);
   });
 
   it('deduplicates by target and kind but keeps each unresolved call for the editor', () => {
